@@ -119,6 +119,35 @@
 #define GPON_STATUS       "/proc/odi_gpon/status"
 #endif
 #define GPON_COUNTERS     "/proc/odi_gpon/counters"
+/*
+ * The EPON side of odi-oss (its docs/EPON.md). With the stock PON_MODE at 2
+ * and the odi-only EPON_MAC_ADDR set, the stick boots as an EPON ONU: the
+ * PON port is another MAC, oamd answers the OLT's OAM, and omcid and igmpd
+ * do not start. A boot is one PON kind from its PON steps on.
+ *
+ *   EPON_STATUS    the kernel's view. Its first line is "mode epon" once the
+ *                  boot made the port an EPON port and "mode none" on a GPON
+ *                  boot; an image before EPON, and a stock slot, have no such
+ *                  file. This is how confd tells the two boots apart: one
+ *                  small read, no fork (status.c, pon_kind).
+ *   OAMD_STATUS    what `oamd -s` prints, a key and its value a line, written
+ *                  by the daemon whenever it changes and replaced by a rename.
+ *   SERVICES_PATH  the image's hand tool for its daemons. oamd reads its keys
+ *                  only when it starts and apply.sh has no verb for it, so
+ *                  `services start oamd` is the apply of an oamd key
+ *                  (routes.c, /api/apply what=oamd): the daemon is killed,
+ *                  init starts it again, the registration drops and comes back.
+ *
+ * Both files are overridable at build time, so a test can point them at
+ * fixtures.
+ */
+#ifndef EPON_STATUS
+#define EPON_STATUS       "/proc/odi_epon/status"
+#endif
+#ifndef OAMD_STATUS
+#define OAMD_STATUS       "/var/run/oamd.status"
+#endif
+#define SERVICES_PATH     "/etc/init.d/services"
 #define ODI_SW_DEV        "/dev/odi_sw"
 #define UPTIME_FILE       "/proc/uptime"
 /*

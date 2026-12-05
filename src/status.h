@@ -13,6 +13,10 @@
 extern const char *hwmon_root;
 
 void emit_status_json(int fd);
+/* Which PON this boot is: 1 EPON, 0 GPON, -1 when the kernel does not say
+ * (an image before EPON, a stock slot). pon_is_epon() is the first alone. */
+int pon_kind(void);
+int pon_is_epon(void);
 const char *login_pon_state(void);
 void emit_ponload_json(int fd);
 void emit_l2_json(int fd);

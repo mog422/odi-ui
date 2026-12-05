@@ -213,3 +213,13 @@ VLAN_EAPOL_UNTAGGED	unknown
 ODI_DEVICE_NAME	unknown	
 HOST_PAUSE	unknown	
 GPON_MCAST_DROP	unknown	
+PON_LASER_POWER	unknown	
+EPON_MAC_ADDR	unknown	
+EPON_ACCEPT_REBOOT	unknown	
+EPON_DYING_GASP	unknown	
+EPON_DATA_HOLD	unknown	
+EPON_OAM_OUI	unknown	
+EPON_OAM_VENDOR_INFO	unknown	
+EPON_OAM_CONFIG	unknown	
+EPON_TK_FW_VER	unknown	
+EPON_TK_NAME	unknown	

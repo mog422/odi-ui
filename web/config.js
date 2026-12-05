@@ -13,7 +13,7 @@ import {
   S, EDITS, provenance, applyOf, dependsUnmet, gatesOthers, dropIgnoredEdits, decodeMask,
   CLASS_LABEL, CLASS_MEANS, costBadge, imageAware, settingOf, identitySwitchOn,
 } from './state.js';
-import { hexAscii, snFromHex, snToHex, validateInput } from './validate.js';
+import { hexAscii, snFromHex, snToHex, validateInput, eponMacProblem } from './validate.js';
 import { renderFixedMeEditor } from './expert.js';
 import { renderRoutesEditor } from './lanroutes.js';
 import { fetchMe, unavailable } from './omci.js';
@@ -28,7 +28,7 @@ import { setTitle } from './status.js';
  */
 const GROUPS = {
   line: ['GPON_SN', 'GPON_PLOAM_PASSWD', 'LOID', 'LOID_PASSWD', 'LOID_OLD', 'LOID_PASSWD_OLD',
-    'GPON_KEEP_DISABLE', 'GPON_DYING_GASP', 'ODI_LASER_UNVERIFIED'],
+    'GPON_KEEP_DISABLE', 'GPON_DYING_GASP', 'ODI_LASER_UNVERIFIED', 'PON_LASER_POWER'],
   vlan: ['VLAN_CFG_TYPE', 'VLAN_MANU_MODE', 'VLAN_MANU_TAG_VID', 'VLAN_MANU_TAG_PRI', 'VLAN_EAPOL_UNTAGGED',
     'RTK_DEVINFO_SPECVER'],
   identity: ['OMCI_VENDOR_PRODUCT_CODE', 'GPON_ONU_MODEL', 'ONU_HW_VERSION', 'OMCI_SW_VER1', 'OMCI_SW_VER2', 'OMCC_VER',
@@ -43,6 +43,14 @@ const GROUPS = {
     'HOST_PAUSE'],
   services: ['SYSLOG_SERVER', 'NTP_SERVER', 'IGMP_SNOOPING', 'IGMP_PON_DROP', 'MLD_SNOOPING',
     'GPON_MCAST_DROP'],
+  /* Running the stick as an EPON ONU (odi-oss docs/EPON.md), on a subtab of
+     its own: the two keys that turn it on first, then what the link does,
+     then what the stick says it is, to an OLT that speaks TK OAM and to one
+     that speaks CTC. The LOID keys, which a CTC OLT of either PON asks for,
+     stay on Line. Only on an image whose settings table has them (groupOf). */
+  epon: ['PON_MODE', 'EPON_MAC_ADDR', 'EPON_DATA_HOLD', 'EPON_DYING_GASP', 'EPON_ACCEPT_REBOOT', 'EPON_SILENT_MODE',
+    'EPON_OAM_OUI', 'EPON_OAM_VENDOR_INFO', 'EPON_OAM_CONFIG', 'EPON_TK_FW_VER', 'EPON_TK_NAME',
+    'OUI', 'EPON_ONU_MODEL', 'EPON_EXTONU_MODEL'],
   /* Drawn on System > Access, not on a Config subtab: it names the stick for
      this page and changes nothing the stick does. */
   system: ['ODI_DEVICE_NAME'],
@@ -55,11 +63,15 @@ const OWN_CONTROL = ['HOST_AUTONEG', 'HOST_SERDES'];
 /* A key GROUPS does not name, by its schema section. */
 /* Where a group is drawn: expert settings sit on the ONU identity subtab. */
 const TAB_OF = { expert: 'identity', system: 'access' };
-const BY_SECTION = { gpon: 'line', vlan: 'vlan', omci: 'identity', lan: 'network', hardware: 'network' };
+const BY_SECTION = { gpon: 'line', vlan: 'vlan', omci: 'identity', lan: 'network', hardware: 'network', epon: 'epon' };
 
+/* The EPON subtab belongs to the image that reads its keys. Without a
+   settings table (a stock-based image) PON_MODE stays on Line, where it was. */
 function groupOf(row) {
-  for (const [g, keys] of Object.entries(GROUPS)) if (keys.includes(row.name)) return g;
-  return BY_SECTION[row.section] || 'other';
+  const mine = (g) => g !== 'epon' || imageAware();
+  for (const [g, keys] of Object.entries(GROUPS)) if (mine(g) && keys.includes(row.name)) return g;
+  const g = BY_SECTION[row.section];
+  return g && mine(g) ? g : 'other';
 }
 
 /*
@@ -652,6 +664,41 @@ function renderDeviceName() {
   setTitle(text);
 }
 
+/*
+ * What kind of boot this is and what the next one will be, above the EPON
+ * rows. The next boot is judged as odi-oss pon-mode.sh judges it, from the
+ * stored values: PON_MODE 2 and an EPON_MAC_ADDR a link can register with,
+ * both, are an EPON boot; anything else is a GPON boot. (A safe-mode boot is
+ * always GPON, whatever the two say.) `pon` is what confd says of this boot
+ * (/api/firmware): epon, gpon, or nothing on an image whose kernel has no
+ * EPON state to report, which has no EPON support either. Returns
+ * [text, warn].
+ */
+function eponNote(values = S.VALUES || {}, pon = (S.FW || {}).pon) {
+  const mac = values.EPON_MAC_ADDR;
+  const two = values.PON_MODE === '2';
+  const next = two && !!mac && !eponMacProblem(mac);
+  if (pon === undefined) {
+    return ['This image reports no EPON state, so it has no EPON support: these settings are stored, '
+      + 'and nothing here reads them until an image that has it is running.', true];
+  }
+  if (pon === 'epon') {
+    return next
+      ? ['This is an EPON boot: oamd answers the OLT, and omcid and igmpd do not run. Status shows the link.', false]
+      : ['This is an EPON boot. As stored now, the next boot is a GPON boot.', true];
+  }
+  if (next) {
+    return ['This is a GPON boot. As stored now, the next boot is an EPON boot: reboot to start it. '
+      + 'EPON is experimental; a safe-mode boot is the way back to GPON if the stick cannot be reached.', true];
+  }
+  if (two) {
+    return ['PON type is 2 (EPON), but there is no usable EPON link MAC address, so the stick boots as GPON. '
+      + 'The stock firmware writes that 2 by itself on a line it cannot sync on.', false];
+  }
+  return ['This is a GPON boot, and none of these settings is in use. EPON takes PON type 2 and the '
+    + 'EPON link MAC address, both, and a reboot.', false];
+}
+
 function renderAll() {
   renderDeviceName();
   const filter = $('#filter').value;
@@ -666,10 +713,15 @@ function renderAll() {
   /* In the order GROUPS lists them: the order someone reads a line in. */
   const rank = (r) => { const i = (GROUPS[groupOf(r)] || []).indexOf(r.name); return i < 0 ? 99 : i; };
   for (const g of Object.values(groups)) g.sort((a, b) => rank(a) - rank(b));
-  for (const g of ['line', 'vlan', 'identity', 'expert', 'network', 'services', 'other']) {
+  for (const g of ['line', 'vlan', 'identity', 'expert', 'network', 'services', 'epon', 'other']) {
     renderConfig('#set-' + g, groups[g] || [], '');
   }
   $('#st-config-other').hidden = !(groups.other || []).length;
+  $('#st-config-epon').hidden = !(groups.epon || []).length;
+  const [eponText, eponWarn] = eponNote();
+  const note = $('#epon-note');
+  note.className = eponWarn ? 'callout warn' : 'callout';
+  note.textContent = eponText;
   renderConfig('#set-system', groups.system || [], '');
   $('#name-block').hidden = !(groups.system || []).length;
   /* The disclosure is offered only where this image reads an expert key, and
@@ -700,4 +752,4 @@ function renderAll() {
   markPending();
 }
 
-export { forgetFilterVids, ntpLine, renderValue, renderConfig, renderAll, renderRow, splitHelp, groupOf, markPending, GROUPS, OWN_CONTROL };
+export { forgetFilterVids, ntpLine, renderValue, renderConfig, renderAll, renderRow, splitHelp, groupOf, markPending, eponNote, GROUPS, OWN_CONTROL };

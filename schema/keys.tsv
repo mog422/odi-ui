@@ -214,3 +214,13 @@ VLAN_EAPOL_UNTAGGED	cs	VLAN_EAPOL_UNTAGGED	vlan	int	unknown	yes	no
 ODI_DEVICE_NAME	cs	ODI_DEVICE_NAME	other	str32	unknown	yes	no
 HOST_PAUSE	cs	HOST_PAUSE	lan	int	unknown	yes	no
 GPON_MCAST_DROP	cs	GPON_MCAST_DROP	multicast	int	unknown	yes	no
+PON_LASER_POWER	cs	PON_LASER_POWER	gpon	int	unknown	yes	no
+EPON_MAC_ADDR	cs	EPON_MAC_ADDR	epon	eponmac	unknown	identity	no
+EPON_ACCEPT_REBOOT	cs	EPON_ACCEPT_REBOOT	epon	int	unknown	yes	no
+EPON_DYING_GASP	cs	EPON_DYING_GASP	epon	int	unknown	yes	no
+EPON_DATA_HOLD	cs	EPON_DATA_HOLD	epon	int	unknown	yes	no
+EPON_OAM_OUI	cs	EPON_OAM_OUI	epon	hexb3	unknown	yes	no
+EPON_OAM_VENDOR_INFO	cs	EPON_OAM_VENDOR_INFO	epon	hexb4	unknown	yes	no
+EPON_OAM_CONFIG	cs	EPON_OAM_CONFIG	epon	hexb1	unknown	yes	no
+EPON_TK_FW_VER	cs	EPON_TK_FW_VER	epon	hexb2	unknown	yes	no
+EPON_TK_NAME	cs	EPON_TK_NAME	epon	str63	unknown	yes	no

@@ -7,11 +7,12 @@
  */
 
 import { $, el, fail, get, oneAtATime, ask, once, wireTheme, wireHelp } from './dom.js';
-import { S, EDITS, pwGate } from './state.js';
+import { S, EDITS, pwGate, eponBoot } from './state.js';
 import { liveFibreRates } from './overview.js';
 import { markFresh, markFailed, checkStale, renderStatus, renderLinkCheck, renderPon, sections, lineFacts } from './status.js';
 import { parsePorts } from './flow.js';
 import { linkCheck, trackLink, omciState } from './linkcheck.js';
+import { eponFacts, eponCheck, trackEpon } from './epon.js';
 import { parseOmci } from './omci.js';
 import { renderAll } from './config.js';
 import { save, refreshSaveBar, saveoutIdle, renderIdentitySwitch } from './save.js';
@@ -97,6 +98,8 @@ function route() {
   if (FOCUS_PASSWORD && view === 'system/access') { FOCUS_PASSWORD = false; $('#pw-pass').focus(); }
   /* Full help opens the field help, and only the Config tab has fields. */
   $('#helptoggle').hidden = tab !== 'config';
+  /* On an EPON boot omcid does not run, and the OMCI views say so. */
+  $('#omci-epon').hidden = !eponBoot();
   /* The phone secrets live in memory only while that view is open. */
   if (view !== 'omci/phone') hideSecrets();
   if (ON_SHOW[view]) ON_SHOW[view]();
@@ -490,7 +493,7 @@ async function resetConfig() {
  * minute and only where they answer: the odi-oss image (its /api/status has
  * onu_id) in O5, the only state the stages that need them are checked in.
  */
-const LINK = { T: null, omci: null, gem: undefined, at: 0 };
+const LINK = { T: null, E: null, omci: null, gem: undefined, at: 0 };
 const LINK_OMCI_MS = 60000;
 /* What a read of the status poll may take before it is given up (see refresh). */
 const POLL_READ_MS = 60000;
@@ -518,11 +521,35 @@ async function linkOmci(st, facts) {
 
 async function linkStatus(st) {
   const facts = lineFacts(st.raw);
-  await linkOmci(st, facts);
   const ports = parsePorts(sections(st.raw)['mib dump counter port all'] || '');
+  /* An EPON boot has its own check (epon.js), from the status answer alone:
+     there is no omcid to ask. */
+  const ep = eponFacts(st);
+  if (ep) {
+    const { T, f } = trackEpon(LINK.E, { ep, rx: facts.rx, ports });
+    LINK.E = T;
+    renderLinkCheck(eponCheck(f));
+    return;
+  }
+  await linkOmci(st, facts);
   const { T, f } = trackLink(LINK.T, { facts, st, ports, omci: LINK.omci, gem: LINK.gem });
   LINK.T = T;
   renderLinkCheck(f ? linkCheck(f) : null);
+}
+
+/*
+ * Which PON this boot is, kept in step with the status poll. /api/firmware
+ * said it when the page opened, but confd starts while the boot still runs
+ * its PON steps, and an answer from before the EPON step says GPON. A status
+ * answer with the EPON state settles it: the kind never changes back within
+ * a boot. The views that depend on it are drawn again, once.
+ */
+function notePon(st) {
+  if (!st || !st.epon || eponBoot()) return;
+  S.FW = { ...(S.FW || {}), pon: 'epon' };
+  renderAll();
+  renderSetupEntry();
+  $('#omci-epon').hidden = false;
 }
 
 /*
@@ -548,6 +575,7 @@ const refresh = oneAtATime(async () => {
     }
     renderStatus(st.raw, st.chip_temp, st);
     markFresh(performance.now());
+    notePon(st);
     await linkStatus(st);
     /* The setup wizard decides from the same read: open, mark, or leave alone. */
     wizardSeen(lineFacts(st.raw)).catch(fail);
@@ -638,6 +666,9 @@ let INIT_HOSTLINK = null;
   } catch (e) { fail(e); }
   await checkAuth(S.FW);
   renderSetupEntry();
+  /* route() ran before the firmware answer was here: a page opened on an
+     OMCI view of an EPON boot gets its note now. */
+  $('#omci-epon').hidden = !eponBoot();
   /* The host-link banner, from what /api/init already brought. */
   await renderHostlink(INIT_HOSTLINK);
   showAuth();

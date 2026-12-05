@@ -353,7 +353,7 @@ details > summary::before { content: "+"; display: inline-block; width: 1.1em; c
 details[open] > summary::before { content: "\2212"; }
 details.more[open] > summary { margin-bottom: 6px; }
 details.more p { font-size: 14px; color: var(--ink-2); }
-details.more ol { font-size: 14px; color: var(--ink-2); padding-left: 22px; }
+details.more ol, details.more ul { font-size: 14px; color: var(--ink-2); padding-left: 22px; overflow-wrap: anywhere; }
 details.more li + li { margin-top: 4px; }
 
 pre {

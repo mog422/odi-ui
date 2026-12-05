@@ -123,14 +123,61 @@ static const char *find_line(const char *buf, const char *prefix, unsigned long 
 	return 0;
 }
 
+/*
+ * Which PON this boot is (confd.h, EPON_STATUS): the first line of the
+ * kernel's EPON status. "mode epon" is kept once seen: a boot is one PON kind
+ * from its PON steps on, and confd is started beside them, so only a GPON
+ * answer can still change, to EPON, while the boot goes on.
+ */
+int pon_kind(void)
+{
+	static int epon;
+	char buf[16];
+
+	if (epon)
+		return 1;
+	if (read_file(EPON_STATUS, buf, sizeof(buf)) <= 0)
+		return -1;
+	if (spre(buf, "mode epon") && (buf[9] == '\n' || !buf[9]))
+		epon = 1;
+	return epon;
+}
+
+int pon_is_epon(void)
+{
+	return pon_kind() == 1;
+}
+
 /* Public status is deliberately a closed vocabulary, never file content.
- * The kernel prints "state N (ON)" as its first line. */
+ * The kernel prints "state N (ON)" as its first line. On an EPON boot that
+ * state never leaves O1, and the word comes from oamd instead: the first
+ * line of its status is "state <name>", and "up" (the OLT manages the ONU)
+ * is what O5 is on GPON. Any other of its states is not registered; a name
+ * this does not know, or no file (oamd not running), is unknown. */
 const char *login_pon_state(void)
 {
+	static const char *const down[] = {
+		"inactive", "no-signal", "registering", "refused", "discovery", 0
+	};
 	char buf[128];
 	unsigned long len;
 	const char *v;
 
+	if (pon_is_epon()) {
+		int i;
+
+		if (read_file(OAMD_STATUS, buf, sizeof(buf)) <= 0)
+			return "unknown";
+		v = find_line(buf, "state ", &len);
+		if (!v)
+			return "unknown";
+		if (len == 2 && spre(v, "up"))
+			return "registered";
+		for (i = 0; down[i]; i++)
+			if (len == slen(down[i]) && spre(v, down[i]))
+				return "not_registered";
+		return "unknown";
+	}
 	if (read_file(GPON_STATUS, buf, sizeof(buf)) <= 0)
 		return "unknown";
 	v = find_line(buf, "state ", &len);
@@ -366,6 +413,127 @@ static void emit_prev_boot(int fd, char *buf, unsigned long cap)
 		emit_member(fd, "prev_boot", line, n);
 }
 
+/*
+ * The EPON side of an EPON boot (confd.h, EPON_STATUS and OAMD_STATUS), which
+ * the page shows in place of the GPON registration: that one never starts on
+ * such a boot. Nothing is emitted on a GPON boot.
+ *
+ * Two files, each read once, and a closed list of lines from each: the page
+ * gets "epon", the kernel's lines named in epon_kernel[], and "oamd", the
+ * daemon's lines named in epon_oamd[] with every "olt_set" line (what the OLT
+ * set that this image keeps and does not apply) as a list. A line that is
+ * not there emits nothing, and without the daemon's file (oamd not running)
+ * there is no "oamd" member. The values go out as the strings the files
+ * hold; the browser parses them.
+ *
+ * A list and not the files whole, because both print the MAC address the
+ * link registers with, and an identity value does not travel in a status
+ * poll: /proc/odi_gpon/status is read the same way, without its serial
+ * number. Of the kernel's line for LLID table entry 0, "valid V llid 0xLLLL
+ * mac M flows F", only the three numbers are taken, each checked to be one.
+ *
+ * The two shared buffers are free here: the diag output in `status` has been
+ * sent, and nothing else runs while a request does.
+ */
+static const char *const epon_kernel[] = {
+	"switch_init", "active", "laser", "laser_held_off", "laser_power_made",
+	"laser_power_steps", "data_hold", "signal", "signal_detect", "rx_sync",
+	"rx_state", "fec_us", "fec_ds", "los", "cdr_resets", "register_requests",
+	"registrations", "registrations_failed", "deregistered", "refused",
+	"register_last_flags", "pon_rx_not_taken", "oam_rx", "oam_tx", 0
+};
+static const char *const epon_oamd[] = {
+	"state", "signal", "laser", "host_link", "registered", "llid",
+	"oam_complete", "olt_oui", "ctc_version", "auth", "loopback",
+	"olt_vlan_mode", "olt_vlan_default_vid", "register_tries",
+	"register_refused", "deregistered", "los", "oam_lost", "oam_completions",
+	"oam_rx", "oam_tx", "oam_unanswered", "tk_unanswered", "kt_unanswered",
+	"olt_sets_noted", "unknown_organisation", "unknown_organisation_oui", 0
+};
+
+/* The line of `buf` that is `name`, a space and a value, as a member. */
+static void emit_named(int fd, const char *buf, const char *name)
+{
+	char prefix[40];
+	unsigned long n = slen(name), len;
+	const char *v;
+
+	if (n + 2 > sizeof(prefix))
+		return;
+	str_copy(prefix, name, sizeof(prefix));
+	prefix[n] = ' ';
+	prefix[n + 1] = 0;
+	v = find_line(buf, prefix, &len);
+	if (v)
+		emit_member(fd, name, v, len);
+}
+
+/* The word after `key` in v[0..len), when it is a number: digits, or 0x and
+ * hex digits, at most 10 characters. Its length, 0 for anything else. */
+static unsigned long number_after(const char *v, unsigned long len, const char *key,
+				  const char **w)
+{
+	unsigned long k = slen(key), i, n = 0;
+
+	for (i = 0; i + k <= len; i++) {
+		if ((i && v[i - 1] != ' ') || !spre(v + i, key))
+			continue;
+		*w = v + i + k;
+		while (i + k + n < len && n <= 10 &&
+		       (hexval(v[i + k + n]) >= 0 || (n == 1 && v[i + k + n] == 'x')))
+			n++;
+		return (n <= 10 && (i + k + n == len || v[i + k + n] == ' ')) ? n : 0;
+	}
+	return 0;
+}
+
+static void emit_epon(int fd)
+{
+	const char *v, *w;
+	unsigned long len, n, i;
+	int first;
+
+	if (!pon_is_epon() || read_file(EPON_STATUS, status, sizeof(status)) <= 0)
+		return;
+	put_fd(fd, ",\"epon\":{\"mode\":\"epon\"");
+	for (i = 0; epon_kernel[i]; i++)
+		emit_named(fd, status, epon_kernel[i]);
+	v = find_line(status, "llid 0 ", &len);
+	if (v) {
+		n = number_after(v, len, "valid ", &w);
+		if (n)
+			emit_member(fd, "llid_valid", w, n);
+		n = number_after(v, len, "llid ", &w);
+		if (n)
+			emit_member(fd, "llid", w, n);
+		n = number_after(v, len, "flows ", &w);
+		if (n)
+			emit_member(fd, "llid_flows", w, n);
+	}
+	put_fd(fd, "}");
+
+	if (read_file(OAMD_STATUS, omci, sizeof(omci)) <= 0)
+		return;
+	/* emit_member leads with a comma: the object opens with a member of
+	 * its own, so every line after it can go through it. */
+	put_fd(fd, ",\"oamd\":{\"olt_set\":[");
+	first = 1;
+	for (i = 0; omci[i]; i = omci[n] ? n + 1 : n) {
+		for (n = i; omci[n] && omci[n] != '\n'; n++)
+			;
+		if (n - i <= 8 || !spre(omci + i, "olt_set "))
+			continue;
+		put_fd(fd, first ? "\"" : ",\"");
+		put_json_str(fd, omci + i + 8, n - i - 8);
+		put_fd(fd, "\"");
+		first = 0;
+	}
+	put_fd(fd, "]");
+	for (i = 0; epon_oamd[i]; i++)
+		emit_named(fd, omci, epon_oamd[i]);
+	put_fd(fd, "}");
+}
+
 static void emit_overview(int fd)
 {
 	char buf[2048];
@@ -385,6 +553,10 @@ static void emit_overview(int fd)
 	emit_line(fd, "o3_o4", GPON_STATUS, "onu_transitions O3 O4 ", buf, sizeof(buf));
 	emit_line(fd, "pon_id", GPON_STATUS, "pon_id ", buf, sizeof(buf));
 	emit_line(fd, "ranging", GPON_STATUS, "ranging_time ", buf, sizeof(buf));
+	/* The steps the boot raised the power set-point of the laser driver by
+	 * (odi-oss PON_LASER_POWER), 0 without the key. A board fact, so the
+	 * GPON file has it on either kind of boot. */
+	emit_line(fd, "laser_power_steps", GPON_STATUS, "laser_power_steps ", buf, sizeof(buf));
 	emit_line(fd, "host_link", HOSTLINK_LINK, "", buf, sizeof(buf));
 	emit_line(fd, "host_mode", SERDES_STATE, "running=", buf, sizeof(buf));
 	emit_uptime(fd, buf, sizeof(buf));
@@ -423,6 +595,7 @@ void emit_status_json(int fd)
 	put_fd(fd, "\"");
 	emit_chip_temp(fd);
 	emit_overview(fd);
+	emit_epon(fd);
 	put_fd(fd, "}");
 }
 

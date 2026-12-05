@@ -3,8 +3,8 @@
 #include "buffers.h"
 
 char req[16384];
-char schema[40960];
-char sett[16384];
+char schema[49152];
+char sett[20480];
 char values[65536];
 char status[16384];
 char omci[32768];
@@ -15,6 +15,8 @@ char filebuf[65536];
 
 _Static_assert(META_CAP + CONS_CAP <= sizeof(filebuf),
 	       "the write path's tables must fit in filebuf");
+_Static_assert(META_CAP <= sizeof(schema),
+	       "meta.tsv is read into schema by its route: one limit for both");
 
 /*
  * -ftrivial-auto-var-init=zero (Makefile) clears a large local with a call

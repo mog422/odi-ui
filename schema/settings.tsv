@@ -1,5 +1,5 @@
 # What the odi-oss image does with each config key. Hand-written, per image,
-# and the reason the UI offers 31 keys for editing instead of all 194: a key with
+# and the reason the UI offers 65 keys for editing instead of all 223: a key with
 # no row here is not acted on by this image (omcid reads one bit of
 # OMCI_CUSTOM_ME for the VEIP slot, and `omcicli` prints the other masks, which
 # changes nothing). It stays in the store, and in backups and
@@ -19,9 +19,15 @@
 #          each time it uses it, nothing to run). confd reports the actions a
 #          save needs. omci sends SIGHUP to omcid, which rereads the store: for
 #          a live key it rebuilds in place, for an internet key it re-registers
-#          the ONU.
+#          the ONU. oamd restarts the OAM daemon of an EPON boot
+#          (/etc/init.d/services start oamd): it reads its keys only when it
+#          starts, and the EPON registration drops and comes back.
 # pair     shown read-only and written together with the named key
-# reader   what on the image reads it
+# reader   what on the image reads it. A reader that names oamd is read on an
+#          EPON boot (PON_MODE 2 with EPON_MAC_ADDR), where oamd runs and omcid
+#          and igmpd do not: confd reports the oamd action for such a key on an
+#          EPON boot, and no action for the omci, igmp and mcast keys oamd does
+#          not read. On a GPON boot it is the other way round.
 # note     why it costs what it does
 # unset    the value the image uses while the key is absent, one of its
 #          options; the page shows that option selected. Required for every
@@ -45,8 +51,8 @@ VLAN_MANU_TAG_PRI	live	omci		omcid, on SIGHUP	Applied with the VLAN ID.
 VLAN_EAPOL_UNTAGGED	live	omci		omcid, on SIGHUP	An odi-only key, kept in odi.conf. Applying rebuilds the bridge connections in place with three EAPOL rules beside the manual tag; the ONU stays in O5 (after a failed activation it re-registers). Only 1 turns it on; unset or anything else is off. Downstream one of the rules passes every priority-tagged VID 0 frame from the OLT, not only EAPOL. Without the manual tag omcid ignores the key and logs that once.	0
 RTK_DEVINFO_SPECVER	live	omci		omcid, on SIGHUP	The stock firmware key and format, so both slots agree. Applying rebuilds the bridge connections in place with the new forward operation; the ONU stays in O5 (after a failed activation it re-registers). Empty: no override.	
 GPON_PLOAM_PASSWD	internet	omci		rcS gponpw, omcid on SIGHUP	Sent to the kernel before the ONU is activated again; applying deactivates the ONU and ranges it with the new one.	
-LOID	internet	omci		omcid, on SIGHUP	Answered to CTC-profile OLTs in the LOID authentication entity. Written with LOID_OLD, because the OLD value wins whenever the two differ.	
-LOID_PASSWD	internet	omci		omcid, on SIGHUP	Written with LOID_PASSWD_OLD, for the same reason.	
+LOID	internet	omci		omcid, on SIGHUP; on an EPON boot oamd, when it starts	Answered to CTC-profile OLTs in the LOID authentication entity. Written with LOID_OLD, because the OLD value wins whenever the two differ. On an EPON boot oamd answers it in the CTC LOID authentication, and applying restarts oamd.	
+LOID_PASSWD	internet	omci		omcid, on SIGHUP; on an EPON boot oamd, when it starts	Written with LOID_PASSWD_OLD, for the same reason. On an EPON boot oamd answers it too.	
 LOID_OLD	internet	omci	LOID	omcid, on SIGHUP	Follows LOID.	
 LOID_PASSWD_OLD	internet	omci	LOID_PASSWD	omcid, on SIGHUP	Follows LOID_PASSWD.	
 OMCI_SW_VER1	internet	omci		omcid, on SIGHUP, with omci-identity.on	Reported only while the ONU identity switch is on; otherwise 0.0.0. The stock firmware may rewrite this key when it boots.	
@@ -55,7 +61,7 @@ GPON_ONU_MODEL	internet	omci		omcid, on SIGHUP, with omci-identity.on	Reported o
 OMCC_VER	internet	omci		omcid, on SIGHUP, with omci-identity.on	Reported only while the ONU identity switch is on; otherwise 128 (0x80).	
 OMCI_VENDOR_PRODUCT_CODE	internet	omci		omcid, on SIGHUP, with omci-identity.on	Reported only while the ONU identity switch is on; otherwise 15, the captured default.	
 ONU_HW_VERSION	internet	omci		omcid, on SIGHUP, with omci-identity.on	Reported only while the ONU identity switch is on; otherwise the device id. An odi-only key, kept in odi.conf: empty removes it. Applying deactivates the ONU so the OLT reads the new version.	
-OLT_SW_DOWNLOAD	live	none		omcid, at each software download step	Read each time the OLT starts, activates or commits a software download, so a change is in effect at once and nothing is applied. An odi-only key, kept in odi.conf.	accept
+OLT_SW_DOWNLOAD	live	none		omcid, at each software download step; on an EPON boot oamd, when it starts	Read each time the OLT starts, activates or commits a software download, so a change is in effect at once and nothing is applied. An odi-only key, kept in odi.conf. On an EPON boot oamd reads it when it starts, so applying restarts oamd.	accept
 OMCI_ACCEPT_REBOOT	live	none		omcid, at each Reboot from the OLT	Read each time the OLT sends a Reboot, so a change is in effect at once and nothing is applied. An odi-only key, kept in odi.conf.	0
 OMCI_UNKNOWN_ME_OK	internet	omci		omcid, on SIGHUP	An odi-only key, kept in odi.conf. Changes what omcid answers the OLT for classes it does not model, so applying re-registers the ONU and the OLT provisions it again with the new answers.	0
 OMCI_FIXED_ME	internet	omci		omcid, at start and on SIGHUP	An odi-only key, kept in odi.conf: empty removes it. Applying re-registers the ONU so the OLT reads the entities again.	
@@ -82,3 +88,18 @@ SFP_HOST_DDM	live	sfp		sfp-host-ddm.sh: a PON step at boot, and apply.sh sfp; th
 ODI_DEVICE_NAME	live	none		confd, the web page, at each load of the page and after a save	An odi-only key, kept in odi.conf: empty removes it. Only the header and the browser tab title change; nothing on the stick reads it, so nothing is applied and nothing restarts. Not the stock DEVICE_NAME key, which the stock firmware keeps for itself.	
 HOST_PAUSE	live	pause		host-pause.sh: network.sh at boot, and apply.sh pause; the kernel does the rest (odi_switch.host_pause)	An odi-only key, kept in odi.conf. Takes effect at once with apply.sh pause, no reboot and the fibre service is not touched. Only 1 sends PAUSE toward the host; unset or anything else does not.	0
 GPON_MCAST_DROP	live	mcast		mcast-drop.sh: a PON step at boot after gponact, and apply.sh mcast	An odi-only key, kept in odi.conf. Takes effect at once with apply.sh mcast, no reboot and the fibre service is not touched. Only 1 drops all downstream multicast; unset or anything else passes it.	0
+PON_MODE	reboot	reboot		pon-mode.sh: the PON step list (rcs-lib.sh), rcS, and the svc-omcid.sh, svc-igmpd.sh and svc-oamd.sh entries	The stock key, in the hardware settings. 2 is an EPON boot only with a usable EPON_MAC_ADDR beside it; alone it is a GPON boot, said once in the boot log. Takes effect at the next boot, which drops the service.	1
+EPON_MAC_ADDR	reboot	reboot		pon-mode.sh: the PON step list (rcs-lib.sh), rcS, and the svc-omcid.sh, svc-igmpd.sh and svc-oamd.sh entries; oamd, when it starts	An odi-only key, kept in odi.conf: empty removes it. flash refuses a value that is no address a link can register with. Takes effect at the next boot, which drops the service.	
+PON_LASER_POWER	reboot	reboot		rcs-lib.sh, the laserpwr PON step at boot, last before the activation	An odi-only key, kept in odi.conf. Written to the RAM of the laser driver only; the made set-point is kept in /etc/config/laser-power.made, so no boot raises what is raised already. Takes effect at the next boot, which drops the service.	
+EPON_DATA_HOLD	reboot	reboot		rcs-lib.sh, the epondata PON step of an EPON boot; oamd, when it starts	An odi-only key, kept in odi.conf. Takes effect at the next boot, which drops the service. Only 1 holds the flows; unset or anything else opens them with the registration.	0
+EPON_DYING_GASP	reboot	reboot		rcs-lib.sh, the epondg PON step of an EPON boot	An odi-only key, kept in odi.conf. Takes effect at the next boot, which drops the service. Only 1 queues the frame.	0
+EPON_ACCEPT_REBOOT	internet	oamd		oamd, when it starts	An odi-only key, kept in odi.conf. oamd reads it only when it starts: applying restarts oamd, and the EPON registration drops and comes back.	0
+EPON_OAM_OUI	internet	oamd		oamd, when it starts	An odi-only key, kept in odi.conf: empty removes it. oamd reads it only when it starts: applying restarts oamd, and the EPON registration drops and comes back.	
+EPON_OAM_VENDOR_INFO	internet	oamd		oamd, when it starts	An odi-only key, kept in odi.conf: empty removes it. oamd reads it only when it starts: applying restarts oamd, and the EPON registration drops and comes back.	
+EPON_OAM_CONFIG	internet	oamd		oamd, when it starts	An odi-only key, kept in odi.conf: empty removes it. oamd reads it only when it starts: applying restarts oamd, and the EPON registration drops and comes back.	
+EPON_TK_FW_VER	internet	oamd		oamd, when it starts	An odi-only key, kept in odi.conf: empty removes it. oamd reads it only when it starts: applying restarts oamd, and the EPON registration drops and comes back.	
+EPON_TK_NAME	internet	oamd		oamd, when it starts	An odi-only key, kept in odi.conf: empty removes it. oamd reads it only when it starts: applying restarts oamd, and the EPON registration drops and comes back.	
+OUI	internet	oamd		oamd, when it starts	The stock key and format, in the hardware settings. oamd reads it only when it starts: applying restarts oamd, and the EPON registration drops and comes back.	
+EPON_ONU_MODEL	internet	oamd		oamd, when it starts	The stock key, in the hardware settings. oamd reads it only when it starts: applying restarts oamd, and the EPON registration drops and comes back.	
+EPON_EXTONU_MODEL	internet	oamd		oamd, when it starts	The stock key, in the hardware settings. oamd reads it only when it starts: applying restarts oamd, and the EPON registration drops and comes back.	
+EPON_SILENT_MODE	internet	oamd		oamd, when it starts	The stock key, in the hardware settings. oamd reads it only when it starts: applying restarts oamd, and the EPON registration drops and comes back.	1

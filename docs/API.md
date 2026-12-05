@@ -48,7 +48,12 @@ in that state waits up to 1.6 s more before it is answered: see DESIGN.md,
                                           browser already has a live session
     GET  /api/pon-state                   no credential needed; 204 when disabled (default),
                                           else 200 {"state":"registered|not_registered|unknown"};
-                                          no-store, host and cross-site checks apply
+                                          no-store, host and cross-site checks apply.
+                                          O5 is registered. On an EPON boot of odi-oss
+                                          the word is read from the state of oamd
+                                          (/var/run/oamd.status): `up` is registered,
+                                          its other states are not, and a state confd
+                                          does not know, or no file, is unknown
     POST /api/login    user=...&password=...
                                           200 `{"ok":true}` with
                                           `Set-Cookie: odi_session=<32 hex>; Path=/; HttpOnly; SameSite=Strict`;
@@ -93,9 +98,22 @@ every session but the one that made it.
                                           that class is a traced fact or an assumption;
                                           identity keys need `_confirm=identity`.
                                           On odi-oss also `needs` (the actions),
-                                          `stock` and `interrupts` (whether the
-                                          omci action drops the fibre service)
-    POST /api/apply     what=network|omci|omci-live|syslog|ntp|igmp|sfp|pause|mcast
+                                          `stock`, `interrupts` (whether the
+                                          omci action drops the fibre service) and
+                                          `dormant`. What a key needs follows the
+                                          PON kind of the boot (`pon` in
+                                          /api/firmware). On an EPON boot oamd runs
+                                          and omcid and igmpd do not: a key whose
+                                          reader in settings.tsv names oamd needs
+                                          `oamd`, whatever its action on a GPON
+                                          boot (the LOID keys, OLT_SW_DOWNLOAD),
+                                          and an omci, igmp or mcast key oamd does
+                                          not read needs nothing. On any other boot
+                                          a key with the oamd action needs nothing.
+                                          `dormant` is true when the batch held
+                                          such a key, stored for the other kind of
+                                          boot
+    POST /api/apply     what=network|omci|omci-live|syslog|ntp|igmp|sfp|pause|mcast|oamd
                                           apply.sh on odi-oss (`omci` signals the
                                           running omcid to reload: a VLAN change is
                                           rebuilt in place, an identity change
@@ -122,7 +140,17 @@ every session but the one that made it.
                                           400, as any unknown `what`. 400 as well
                                           for a `what` that does not decode, or a
                                           body with a field name that does not
-                                          decode: neither is read as no `what`
+                                          decode: neither is read as no `what`.
+                                          `oamd` is the one action that is not
+                                          apply.sh: on an EPON boot of odi-oss it
+                                          runs `/etc/init.d/services start oamd`,
+                                          which kills oamd so that init starts it
+                                          again and it reads its keys; the EPON
+                                          registration drops and comes back. The
+                                          answer is `ok`, `applied` and `output`
+                                          like the others. On a boot that is not
+                                          an EPON boot it is refused with `ok:
+                                          false` and an `error`, and nothing is run
     GET  /api/identity-snapshot            configured admin only; available false if absent,
                                           otherwise image, taken, and 12 keys with
                                           captured/current presence or equality only;
@@ -283,6 +311,10 @@ Refused regardless of schema: `LAN_SDS_MODE`, `LAN_SPEED_MODE`, `FIBER_MODE`.
                                           odi-oss: whole seconds in the current ONU state on
                                           the monotonic clock; in O5, how long the line has
                                           been up),
+                                          `laser_power_steps` (/proc/odi_gpon/status
+                                          "laser_power_steps ", odi-oss: the steps the
+                                          boot raised the power set-point of the laser
+                                          driver by, PON_LASER_POWER; "0" without it),
                                           `host_link` (odi_switch host_link, "0" or "1") and
                                           `host_mode` (/var/run/host-serdes "running=").
                                           `uptime`: the whole seconds of /proc/uptime
@@ -301,7 +333,43 @@ Refused regardless of schema: `LAN_SDS_MODE`, `LAN_SPEED_MODE`, `FIBER_MODE`.
                                           and `ds_gem_idle_sat` ("ctr_saturated ds_gem_idle ",
                                           there when a sample ever read the idle register
                                           full), each absent when its line is. A driver
-                                          without ctr_ds_superframe sends none of them
+                                          without ctr_ds_superframe sends none of them.
+                                          On an EPON boot of odi-oss (the first line of
+                                          /proc/odi_epon/status is "mode epon"), and only
+                                          then, two objects more, each value the string
+                                          its file holds after the name of the line:
+                                          `epon`, from that file: `mode` ("epon"),
+                                          `switch_init`, `active`, `laser`,
+                                          `laser_held_off`, `laser_power_made`,
+                                          `laser_power_steps`, `data_hold`, `signal`,
+                                          `signal_detect`, `rx_sync`, `rx_state`,
+                                          `fec_us`, `fec_ds`, `los`, `cdr_resets`,
+                                          `register_requests`, `registrations`,
+                                          `registrations_failed`, `deregistered`,
+                                          `refused`, `register_last_flags`,
+                                          `pon_rx_not_taken`, `oam_rx`, `oam_tx`, and of
+                                          the line of LLID table entry 0 the three
+                                          numbers `llid_valid`, `llid` and `llid_flows`;
+                                          `oamd`, from /var/run/oamd.status (what
+                                          `oamd -s` prints), absent while oamd wrote
+                                          none: `olt_set` (a list, the text of every
+                                          "olt_set " line: what the OLT set that the
+                                          image keeps and does not apply), then `state`
+                                          (inactive, no-signal, registering, refused,
+                                          discovery, up), `signal`, `laser`, `host_link`,
+                                          `registered`, `llid`, `oam_complete`, `olt_oui`,
+                                          `ctc_version`, `auth`, `loopback`,
+                                          `olt_vlan_mode`, `olt_vlan_default_vid`,
+                                          `register_tries`, `register_refused`,
+                                          `deregistered`, `los`, `oam_lost`,
+                                          `oam_completions`, `oam_rx`, `oam_tx`,
+                                          `oam_unanswered`, `tk_unanswered`,
+                                          `kt_unanswered`, `olt_sets_noted`,
+                                          `unknown_organisation` and
+                                          `unknown_organisation_oui`. A member is absent
+                                          when its line is. A closed list both times: the
+                                          MAC address of the link, which both files
+                                          print, is never sent
     GET  /api/ponload                    {"ok":true} with the shared PON members of
                                           /api/status (`ds_superframe`, `ds_gem_idle`,
                                           `ds_fec`, `ds_gem_idle_sat`, same rules) and
@@ -406,7 +474,16 @@ Refused regardless of schema: `LAN_SDS_MODE`, `LAN_SPEED_MODE`, `FIBER_MODE`.
                                           (a name, a malformed or out-of-range
                                           address); `dev_breadcrumbs`, true only
                                           while `/etc/config/breadcrumbs.on` exists.
-                                          Plain file reads; the UI never writes them
+                                          Plain file reads; the UI never writes them;
+                                          `pon`, which PON this boot is, from the
+                                          first line of /proc/odi_epon/status
+                                          (odi-oss): "epon" for "mode epon", else
+                                          "gpon"; absent without the file (an image
+                                          before EPON, a stock slot). "epon" is kept
+                                          once seen: a boot does not change its PON
+                                          kind, but confd is started while the boot
+                                          still runs its PON steps, so an early
+                                          "gpon" can still become "epon"
     POST /api/firmware   action=try|commit|cancel|reboot&partition=N
                                           reboot and try answer 409 while a write is
                                           running; cancel sets sw_tryactive to 2 and

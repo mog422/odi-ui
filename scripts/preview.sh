@@ -15,6 +15,9 @@
 #   scripts/preview.sh                     -> http://127.0.0.1:18080
 #   PREVIEW_TRIAL=1 scripts/preview.sh     -> the same, mid trial boot
 #   PREVIEW_DEV=1 scripts/preview.sh       -> with confirm-arp (192.168.1.2) and breadcrumbs.on set
+#   PREVIEW_EPON=1 scripts/preview.sh      -> an EPON boot of odi-oss: the EPON link on Status, with
+#                                             the levels of the one EPON line measured, and what the
+#                                             OLT set; PON_MODE 2 and EPON_MAC_ADDR in the store
 #   PREVIEW_MIB=dir scripts/preview.sh     -> `omcicli mib get <class>` answers from dir/<class>.txt,
 #                                             a class with no file as an empty table. Read-only capture
 #                                             from a stick (omcid answers this safely):
@@ -30,7 +33,7 @@ docker rm -f odi-ui-preview >/dev/null 2>&1 || true
 # what a stick would say but is the right SHAPE -- priority prefixes and all.
 MIB_MOUNT=()
 if [ -n "${PREVIEW_MIB:-}" ]; then MIB_MOUNT=(-v "$(cd "$PREVIEW_MIB" && pwd)":/mib:ro); fi
-docker run -d --name odi-ui-preview -p 18080:18080 --cap-add SYSLOG -e PREVIEW_TRIAL -e PREVIEW_DEV \
+docker run -d --name odi-ui-preview -p 18080:18080 --cap-add SYSLOG -e PREVIEW_TRIAL -e PREVIEW_DEV -e PREVIEW_EPON \
   "${MIB_MOUNT[@]}" -v "$PWD":/src -w /src "$IMAGE" bash -c '
     mkdir -p /etc/confd /etc/config /etc/scripts
     cp schema/*.tsv web/*.html web/*.css web/*.js /etc/confd/
@@ -189,6 +192,24 @@ NV
     # the section shows "measuring".
     echo 1 > $Q/sys/module/odi_switch/parameters/host_link
     printf "setting=2500basex\nrunning=2500basex\nphase=steady\n" > /var/run/host-serdes
+    # PREVIEW_EPON=1 previews an EPON boot (odi-oss docs/EPON.md). The kernel
+    # says so in /proc/odi_epon/status, oamd wrote its status file, and the
+    # GPON state stays at O1, as on a stick. The levels are the ones the
+    # module showed on the one EPON line measured, with the laser power
+    # raised by 19 steps. Both files hold the MAC address of the link, which
+    # the page must never show from them.
+    if [ -n "$PREVIEW_EPON" ]; then
+      mkdir -p $Q/proc/odi_epon
+      printf "mode epon\nswitch_init 1\nactive 1\nlaser 1\nlaser_held_off 0\nlaser_power_made 112\nlaser_power_steps 19\ndying_gasp 0\ndata_hold 0\n" > $Q/proc/odi_epon/status
+      printf "signal 1\nsignal_detect 1\nrx_sync 1\nrx_state 0x110\nfec_us 0\nfec_ds 0\nllid 0 valid 1 llid 0x0001 mac 02:aa:bb:cc:dd:ee flows 1\n" >> $Q/proc/odi_epon/status
+      printf "irq 12\nlos 0\ncdr_resets 0\nregister_requests 3\nregistrations 2\nregistrations_failed 0\nderegistered 1\nrefused 0\nregister_last_flags 0x03\npon_rx_not_taken 0\noam_rx 120\noam_tx 118\n" >> $Q/proc/odi_epon/status
+      printf "state up\nmac 02:aa:bb:cc:dd:ee\nsignal 1\nlaser 1\nhost_link 1\nregistered 1\nllid 0x0001\noam_complete 1\nolt_oui 00:0d:b6\nctc_version none\nauth none\nloopback 0\n" > /var/run/oamd.status
+      printf "register_tries 3\nderegistered 1\noam_unanswered 0\ntk_gets 41\ntk_sets 17\ntk_unanswered 0\nkt_unanswered 0\nolt_sets_noted 3\n" >> /var/run/oamd.status
+      printf "olt_set TK 07/00b8 whole ONU downstream rate limit: kbit/s 1000000 burst 16384 traffic type 0x1f queues 0x00 shapers 1\nolt_set KT a7/0002 address learning limit: addresses 8\nolt_set KT a7/001c time: 2026-12-04 18:58:09\n" >> /var/run/oamd.status
+      printf "state 1 (O1)\nin_state_s 11520\nonu_id -1\nlaser_power_steps 19\n" > $Q/proc/odi_gpon/status
+      sed -i "s/-18.42 dBm/-26.40 dBm/; s/: 2.15 dBm/: 3.87 dBm/; s/Operation State(O5)/Initial State(O1)/" /bin/diag
+      sed -i "s|^\\(  <Value Name=\"PON_VENDOR_ID\".*\\)|\\1\\n  <Value Name=\"PON_MODE\" Value=\"2\"/>\\n  <Value Name=\"EPON_MAC_ADDR\" Value=\"02aabbccddee\"/>|" /etc/scripts/flash
+    fi
     uimage "Linux Kernel Image 6.18" 68d8a6f0 > $Q/dev/mtd4
     uimage "Linux Kernel Image" 632d9a47 > $Q/dev/mtd6
     exec qemu-mips-static -L $Q build/confd 18080'
