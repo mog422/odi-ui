@@ -65,7 +65,8 @@ ARIA tablists: arrow keys move between tabs, Home and End jump to the ends.
 - **Status** &mdash; the receive and transmit levels as instruments (see "The
   look"), the registration ladder, the transceiver, forwarding rates, and the
   MAC addresses the switch has learned. A pill in the header repeats the ONU
-  state and the receive level on every view.
+  state and the receive level on every view. On an EPON boot of odi-oss the
+  EPON link stands where the GPON registration does ("An EPON boot" below).
 - **Config** &mdash; grouped by what someone changing the line thinks about,
   not by the schema section a key lives in:
   - *Line* &mdash; `GPON_SN`, the PLOAM password, the four LOID keys;
@@ -111,6 +112,10 @@ ARIA tablists: arrow keys move between tabs, Home and End jump to the ends.
     (the port link in Fiber 1G, the link sync in 2.5G, no signal in HiSGMII), from the
     script's `status`, which the page asks for after it is up because it forks;
   - *Services* &mdash; `SYSLOG_SERVER`, `NTP_SERVER`;
+  - *EPON* &mdash; on odi-oss, the keys of running the stick as an EPON ONU: the stock
+    `PON_MODE` and the odi-only `EPON_MAC_ADDR`, which turn it on together, then what the
+    link does and what the stick says it is ("An EPON boot" below). A line above the rows
+    says which PON this boot is and which the next one will be, as stored;
   - *Stock keys* (was *All settings*) &mdash; on odi-oss, the stock keys this
     image does not act on, read-only, for inspecting what a backup carries. On a
     stock-based image this subtab is *All keys*: all 184, editable, with the
@@ -312,9 +317,10 @@ follow from this split.
 
 ## On the odi-oss image
 
-odi-oss replaces the stock userland, and acts on 22 of the 184 stock keys (and
-one bit of a twenty-third, `OMCI_CUSTOM_ME`, for the VEIP slot) besides keys of
-its own; the other 161 are still in the store because the config
+odi-oss replaces the stock userland, and acts on 28 of the 184 stock keys, five
+of them on an EPON boot only (and
+one bit of a twenty-ninth, `OMCI_CUSTOM_ME`, for the VEIP slot) besides keys of
+its own; the other 155 are still in the store because the config
 partition is shared with the stock firmware in the other slot. `schema/settings.tsv` is that image's own
 answer to "what does this key do here": its apply class, the action that
 applies it, the key it is written with, who reads it, and why it costs what it
@@ -325,8 +331,8 @@ in odi-oss is the prose version and the source of truth.
 |---|---|---|---|
 | **LIVE** | takes effect at once | `apply.sh network`, run straight after the save; `apply.sh omci-live` for the four VLAN keys, also run straight after the save (omcid rereads the store on SIGHUP and rebuilds the connections in place, the ONU stays in O5; with an identity change saved and not applied it applies nothing, and the page offers *Apply now* for both); `none` where the daemon reads the key each time it uses it | `LAN_IP_ADDR`, `LAN_SUBNET`, `LAN_ENABLE_IP2`, `LAN_IP_ADDR2`, `LAN_SUBNET2`; the four `VLAN_*`; `OLT_SW_DOWNLOAD` |
 | **SERVICE RESTART** | a daemon restarts, internet stays up | `apply.sh syslog` / `apply.sh ntp`, run straight after the save (apply.sh kills the daemon, busybox init respawns it, bounded by `APPLY_TIMEOUT_MS`) | `SYSLOG_SERVER`, `NTP_SERVER` |
-| **INTERRUPTS INTERNET** | applied without a reboot, the fibre service drops meanwhile | `apply.sh omci`, offered as *Apply now* behind a confirmation (omcid deactivates the ONU, clears its MIB and ranges it again, in the same process) | `GPON_SN`, `GPON_PLOAM_PASSWD`, the four `LOID*`, `OMCI_SW_VER1/2`, `GPON_ONU_MODEL`, `OMCC_VER`, `OMCI_VENDOR_PRODUCT_CODE`, `ONU_HW_VERSION`, `OMCI_UNKNOWN_ME_OK`, `OMCI_VEIP`, `OMCI_VEIP_SLOT_ID`, `OMCI_PRIVATE_ME` |
-| **REBOOT** | read only at boot | *Reboot now*, behind a confirmation that names the slot it comes back on | `ELAN_MAC_ADDR` |
+| **INTERRUPTS INTERNET** | applied without a reboot, the fibre service drops meanwhile | `apply.sh omci`, offered as *Apply now* behind a confirmation (omcid deactivates the ONU, clears its MIB and ranges it again, in the same process); on an EPON boot `oamd`, a restart of the OAM daemon, offered as *Restart oamd* behind a confirmation ("An EPON boot" below) | `GPON_SN`, `GPON_PLOAM_PASSWD`, the four `LOID*`, `OMCI_SW_VER1/2`, `GPON_ONU_MODEL`, `OMCC_VER`, `OMCI_VENDOR_PRODUCT_CODE`, `ONU_HW_VERSION`, `OMCI_UNKNOWN_ME_OK`, `OMCI_VEIP`, `OMCI_VEIP_SLOT_ID`, `OMCI_PRIVATE_ME`; `EPON_ACCEPT_REBOOT`, `EPON_OAM_*`, `EPON_TK_*` and the stock `OUI`, `EPON_ONU_MODEL`, `EPON_EXTONU_MODEL`, `EPON_SILENT_MODE` |
+| **REBOOT** | read only at boot | *Reboot now*, behind a confirmation that names the slot it comes back on | `ELAN_MAC_ADDR`; `PON_MODE`, `EPON_MAC_ADDR`, `EPON_DATA_HOLD`, `EPON_DYING_GASP`, `PON_LASER_POWER` |
 
 The action, not the class, is what the daemon reports in `needs`; a batch that
 needs `omci` also carries `"interrupts"`: false when every key in it is class
@@ -392,6 +398,99 @@ What the page does differently there:
   valid` the stock diag does, under the stock header words; its rows also say
   whether they are a learned address or a multicast group (`Type`, `Ports`),
   and the page shows a group with its member ports.
+
+## An EPON boot
+
+odi-oss can run the stick as an EPON ONU (1G EPON; its `docs/EPON.md`,
+experimental): with the stock `PON_MODE` at 2 **and** the odi-only
+`EPON_MAC_ADDR`, the address the link registers with, the boot sets the PON
+MAC to EPON, `oamd` answers the OLT's OAM, and `omcid` and `igmpd` do not
+start. Either key alone is a GPON boot. This UI follows it in four places.
+
+**Telling the two boots apart.** The kernel says which PON the boot is in
+the first line of `/proc/odi_epon/status`: `mode epon`, or `mode none` on a
+GPON boot; an image before EPON has no such file. confd reads that line
+(`pon_kind()` in `src/status.c`, one small read, no fork) rather than
+running the image's `pon-mode.sh`, which says what the *next* boot will be.
+`/api/firmware` reports it as `pon`. "epon" is kept once seen, since a boot
+is one PON kind from its PON steps on; "gpon" is not, because confd is
+started beside those steps and may be asked before the EPON step ran. The
+page corrects itself the same way: a status answer that carries the EPON
+state settles it (`notePon()` in `web/app.js`).
+
+**Status.** On an EPON boot the GPON state never leaves O1, so the page
+showed a GPON ONU that never activates. `/api/status` now carries two
+objects on such a boot, `epon` (lines of the kernel's file) and `oamd`
+(lines of `/var/run/oamd.status`, what `oamd -s` prints, with what the OLT
+set as a list), and `web/epon.js` draws them where the GPON registration
+stood:
+
+- the ladder is the four states an EPON link climbs (no signal,
+  registering, OAM discovery, up) in place of O1 to O5, and the header pill
+  and the stick diagram name the EPON link and its LLID;
+- the link check has four stages (light, registered, OAM with the OLT,
+  traffic), and its findings are the cases of "Where to look when it does
+  not come up" in `docs/EPON.md`: no light against light without sync, an
+  oamd that is not running, a refusal (the address the OLT knows), a stick
+  that registers and is dropped again and again (the light budget, and
+  `PON_LASER_POWER`), a LOID authentication that failed, data flows that
+  `EPON_DATA_HOLD` keeps closed, and a link that is up and silent, with the
+  VLAN the OLT expects and this image does not program. There is no omcid
+  to ask, so it reads the status answer alone;
+- a section *EPON link* shows the LLID, the OUI the OLT announced, FEC, the
+  registrations and how often the OLT dropped the link, and lists what the
+  OLT set over OAM and the image keeps without applying;
+- the meters take the windows of an EPON ONU (1000BASE-PX20-U: launch -1 to
+  +4 dBm, sensitivity -24 dBm, overload -3 dBm). **The receive window is
+  advisory.** On the one EPON line measured, two sticks read 3 dB less than
+  a power meter on the same fibre, so a line that works can read under the
+  window: a reading outside it is said ("Outside the window, as read") and
+  drawn yellow, never red, and the header pill follows the link alone;
+- what belongs to the GPON MAC is left out: its alarms, the PON-ID and path
+  loss, the ranging, and the shared PON figure (idle GEM frames).
+
+The two objects are a closed list of lines, not the files whole. Both files
+print the MAC address of the link, which is an identity value on a line
+bound to the address of the operator's ONT, and identity does not travel in
+a status poll: `/proc/odi_gpon/status` is read the same way, without its
+serial number. `EPON_MAC_ADDR` is an identity key in the schema (a save
+asks for the confirmation, a restore for the tick box) and is withheld from
+`/api/values` while the built-in credential is in force, like the others.
+
+The sign-in page's opt-in fibre status keeps its three words: on an EPON
+boot `registered` is oamd in the state `up`.
+
+**What a save costs depends on the boot.** oamd reads its keys only when it
+starts, and apply.sh has no verb for it, so the apply of an oamd key is the
+image's own `/etc/init.d/services start oamd`: oamd is killed, init starts
+it again, and the EPON registration drops and comes back. That is the
+action `oamd`, class INTERRUPTS INTERNET, offered as *Restart oamd* behind
+a confirmation and never run by a save. `/api/apply` refuses it on a boot
+that is not an EPON boot, where the command would do nothing but clear a
+flag somebody set.
+
+Which keys oamd reads is said once, in the `reader` column of
+`schema/settings.tsv`. Three keys have two readers: `LOID`, `LOID_PASSWD`
+and `OLT_SW_DOWNLOAD` belong to omcid on a GPON boot and to oamd on an EPON
+one. So `POST /api/config` answers by the boot it runs on: on an EPON boot a
+key whose reader names oamd needs `oamd`, and an omci, igmp or mcast key
+oamd does not read needs nothing; on a GPON boot a key with the oamd action
+needs nothing. The answer says `dormant` then, and the page says in words
+that the key is stored for the other kind of boot, rather than offer an
+*Apply now* that would fail for want of a daemon.
+
+**The rest.** The OMCI tab says that omcid does not run and its views have
+nothing to read. The setup wizard asks for what a GPON line needs (serial
+number, PLOAM password), and its trigger, light on the fibre without O5, is
+the permanent state of an EPON boot: it is neither opened nor offered there.
+`PON_LASER_POWER`, which raises the power set-point of the laser driver for
+a line with too little light to spare, is not an EPON key: it sits on
+*Line*, and the Transceiver rows show the steps while it is raised, on
+either boot.
+
+None of this has been run on a stick. It is held to the formats of the two
+status files by `scripts/epon-test.sh`, which runs confd against fixtures
+of them, and by the EPON cases of `scripts/web-check.mjs`.
 
 ## The MIB tabs
 
@@ -1530,7 +1629,9 @@ apply its view is headed *Line status*, or *Registering with the OLT* when
 that apply re-registered the ONU after all (`reregistered`, apply.sh exit 4).
 While the page waits for the answer it says *Applying OMCI changes*, not that
 the connections are rebuilt in place.
-odi-oss `docs/SETTINGS.md` has the details and the measurements. The rest of
+odi-oss `docs/SETTINGS.md` has the details and the measurements. On an EPON
+boot there is no omcid to signal: the keys oamd reads are applied by
+restarting it ("An EPON boot" above). The rest of
 this section is the stock firmware.
 
 On the stock firmware, config is read **once at boot** — `/etc/runomci.sh` builds the whole `omci_app`

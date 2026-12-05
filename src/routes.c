@@ -200,14 +200,16 @@ static const char *key_refusal(const char *name, const char *value,
  * an empty value for a stock key; the stock flash refuses it, and the failed
  * write says so. GPON_SN is not here: a stick without a serial does not
  * range. ODI_DEVICE_NAME is odi-only and empty removes it, which shows the
- * fixed header again; it is a str32, which has no clear of its own.
+ * fixed header again; it is a str32, which has no clear of its own. So is
+ * EPON_TK_NAME, a str63: without it oamd sends the stock name.
  * web/validate.js keeps the same list.
  */
 static int empty_ok_key(const char *name)
 {
 	return seq(name, "LOID") || seq(name, "LOID_PASSWD") ||
 	       seq(name, "LOID_OLD") || seq(name, "LOID_PASSWD_OLD") ||
-	       seq(name, "GPON_PLOAM_PASSWD") || seq(name, "ODI_DEVICE_NAME");
+	       seq(name, "GPON_PLOAM_PASSWD") || seq(name, "ODI_DEVICE_NAME") ||
+	       seq(name, "EPON_TK_NAME");
 }
 
 /*
@@ -268,6 +270,49 @@ static void conn_addr(int conn, int peer, char *out)
 }
 
 /*
+ * Whether oamd, the OAM daemon of an EPON boot, reads the key: its row of
+ * settings.tsv (already in `sett`) names oamd in the reader column, as a
+ * word of its own ("oamd, when it starts"), not as part of a file name
+ * (svc-oamd.sh). The table is the one place that says so;
+ * scripts/check-schema.py holds every key with the oamd action to it, by
+ * the same rule.
+ */
+static int name_char(char c)
+{
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+	       (c >= '0' && c <= '9') || c == '_';
+}
+
+static int oamd_reads(const char *name)
+{
+	char reader[256];
+	unsigned long i;
+
+	if (!tsv_field(sett, name, 4, reader, sizeof(reader)))
+		return 0;
+	for (i = 0; reader[i]; i++) {
+		char before = i ? reader[i - 1] : ' ', after;
+
+		if (!spre(reader + i, "oamd"))
+			continue;
+		after = reader[i + 4];
+		if (!name_char(before) && before != '-' && before != '/' &&
+		    !name_char(after) && after != '.')
+			return 1;
+	}
+	return 0;
+}
+
+/* Whether the key is written with another one (settings.tsv, pair): it then
+ * costs what that one costs, and is never reported on its own. */
+static int paired_key(const char *name)
+{
+	char pair[64];
+
+	return tsv_field(sett, name, 3, pair, sizeof(pair)) && pair[0];
+}
+
+/*
  * POST /api/config — write keys, one report line each.
  *
  * Nothing is applied implicitly. The response says which apply class the
@@ -284,7 +329,7 @@ static void handle_write(int conn, const char *body)
 	int first = 1, confirm = 0, wrote;
 	int any_omci = 0, any_reboot = 0, any_untraced = 0, omci_interrupts = 0;
 	int need_net = 0, any_stock = 0, need_syslog = 0, need_ntp = 0, need_igmp = 0, need_sfp = 0;
-	int need_pause = 0, need_mcast = 0;
+	int need_pause = 0, need_mcast = 0, need_oamd = 0, any_dormant = 0, epon = 0;
 
 	if (read_file(SCHEMA_PATH_OVR, schema, sizeof(schema)) <= 0 &&
 	    read_file(SCHEMA_PATH, schema, sizeof(schema)) <= 0) {
@@ -313,6 +358,10 @@ static void handle_write(int conn, const char *body)
 	    read_file(CONS_PATH_OVR, CONS_BUF, CONS_CAP) <= 0 &&
 	    read_file(CONS_PATH, CONS_BUF, CONS_CAP) <= 0)
 		CONS_BUF[0] = 0;
+	/* Which daemons this boot runs decides what a key costs now: omcid and
+	 * igmpd on a GPON boot, oamd on an EPON one (confd.h, EPON_STATUS). */
+	if (sett[0])
+		epon = pon_is_epon();
 
 	/* Identity keys need saying so explicitly. Losing GPON_SN or MAC_KEY
 	 * means the OLT stops authenticating the ONU, which is not something to
@@ -400,9 +449,9 @@ static void handle_write(int conn, const char *body)
 			err = "a management address is changed through the address trial "
 			      "(POST /api/netaddr), which stores it only when confirmed "
 			      "over the new address";
-		/* Only the odi-only hostport, ascii14, fixedme and routes keys
-		 * (SYSLOG_SERVER, NTP_SERVER, ONU_HW_VERSION, OMCI_FIXED_ME,
-		 * LAN_ROUTES)
+		/* Only the odi-only hostport, ascii14, fixedme, routes, eponmac
+		 * and hexbN keys (SYSLOG_SERVER, NTP_SERVER, ONU_HW_VERSION,
+		 * OMCI_FIXED_ME, LAN_ROUTES, EPON_MAC_ADDR, the EPON_OAM_* bytes)
 		 * can be cleared: odi-oss flash keeps them in a plain file and
 		 * an empty value removes the key. Stock keys live in the vendor
 		 * XML, where an empty value is not a clear. The one exception
@@ -412,7 +461,8 @@ static void handle_write(int conn, const char *body)
 		 * keys whose empty value is their stock default. */
 		else if (!value[0] && !seq(type, "hostport") && !seq(type, "ascii14") &&
 			 !seq(type, "fixedme") && !seq(type, "fwdop") &&
-			 !seq(type, "routes") && !empty_ok_key(name))
+			 !seq(type, "routes") && !seq(type, "eponmac") &&
+			 !spre(type, "hexb") && !empty_ok_key(name))
 			err = "cannot be cleared: this key needs a value";
 		else if (!(empty_ok_key(name) && !value[0]) && !type_ok(type, value))
 			err = "not valid for its type";
@@ -471,12 +521,37 @@ static void handle_write(int conn, const char *body)
 						need_syslog = 1;
 					else if (seq(derived, "ntp"))
 						need_ntp = 1;
-					else if (seq(derived, "igmp"))
-						need_igmp = 1;
 					else if (seq(derived, "sfp"))
 						need_sfp = 1;
 					else if (seq(derived, "pause"))
 						need_pause = 1;
+					/* oamd runs on an EPON boot only, and reads
+					 * its keys only when it starts. On a GPON
+					 * boot nothing reads them: they wait for
+					 * the next EPON boot. */
+					else if (seq(derived, "oamd")) {
+						if (epon)
+							need_oamd = 1;
+						else
+							any_dormant = 1;
+					}
+					/* The reverse on an EPON boot, where omcid
+					 * and igmpd do not start and the GPON MAC
+					 * is not the PON port: an omci, igmp or
+					 * mcast key is applied by nothing there,
+					 * unless oamd reads it too (the LOID keys),
+					 * and then by a restart of oamd. A key
+					 * written with its pair says nothing of its
+					 * own. */
+					else if (epon && (seq(derived, "omci") || seq(derived, "igmp") ||
+							  seq(derived, "mcast"))) {
+						if (oamd_reads(name))
+							need_oamd = 1;
+						else if (!paired_key(name))
+							any_dormant = 1;
+					}
+					else if (seq(derived, "igmp"))
+						need_igmp = 1;
 					else if (seq(derived, "mcast"))
 						need_mcast = 1;
 					else if (seq(derived, "omci")) {
@@ -493,10 +568,15 @@ static void handle_write(int conn, const char *body)
 						    !seq(cls, "live"))
 							omci_interrupts = 1;
 					}
-					/* "none": read by the daemon each time it
-					 * is used, nothing to run. */
 					else if (seq(derived, "reboot"))
 						any_reboot = 1;
+					/* "none": read by the daemon each time it
+					 * is used, nothing to run. oamd is not
+					 * such a daemon: a key of this kind that
+					 * it reads too (OLT_SW_DOWNLOAD) it reads
+					 * when it starts. */
+					else if (epon && oamd_reads(name))
+						need_oamd = 1;
 				} else {
 					if (tsv_field(CONS_BUF, name, 1, derived, sizeof(derived)) &&
 					    derived[0] && !seq(derived, "unknown"))
@@ -549,7 +629,8 @@ next:
 	/*
 	 * What applying the batch takes, one entry per action, for an image
 	 * with a settings table: "network" (live, apply.sh network), "omci"
-	 * (interrupts internet, apply.sh omci), "reboot". `stock` says some of
+	 * (interrupts internet, apply.sh omci), "oamd" (interrupts internet on
+	 * an EPON boot, a restart of oamd), "reboot". `stock` says some of
 	 * the keys are read by nothing here. The page runs or offers each; this
 	 * route applies nothing itself.
 	 */
@@ -589,6 +670,10 @@ next:
 			put_fd(conn, first_need ? "\"omci\"" : ",\"omci\"");
 			first_need = 0;
 		}
+		if (need_oamd) {
+			put_fd(conn, first_need ? "\"oamd\"" : ",\"oamd\"");
+			first_need = 0;
+		}
 		if (any_reboot && sett[0])
 			put_fd(conn, first_need ? "\"reboot\"" : ",\"reboot\"");
 	}
@@ -598,6 +683,11 @@ next:
 	 * of the batch that needs it is class live (omcid rebuilds in place). */
 	put_fd(conn, ",\"interrupts\":");
 	put_fd(conn, omci_interrupts ? "true" : "false");
+	/* Some of the keys are read only on the other kind of PON boot than
+	 * this one (an oamd key on a GPON boot, an omcid or igmpd key on an
+	 * EPON boot): stored, and nothing to apply now. */
+	put_fd(conn, ",\"dormant\":");
+	put_fd(conn, any_dormant ? "true" : "false");
 	put_fd(conn, "}");
 }
 
@@ -1114,7 +1204,10 @@ static const char *const identity_keys[] = {
  * does not hand out. */
 static const char *const secret_keys[] = {
 	"USER_PASSWORD", "SUSER_PASSWORD", "E8BDUSER_PASSWORD", "SUPER_PASSWORD",
-	"HW_FON_KEYWORD", "TEST_MAC_ADDR", "WLAN_MAC_ADDR"
+	"HW_FON_KEYWORD", "TEST_MAC_ADDR", "WLAN_MAC_ADDR",
+	/* What an EPON line may be bound to, as GPON_SN is on GPON. Here and
+	 * not in identity_keys, whose order is the snapshot script's. */
+	"EPON_MAC_ADDR"
 };
 
 /*
@@ -2342,8 +2435,8 @@ void serve(int conn)
 
 	/*
 	 * Apply saved settings, when the caller asks. `what` names the action
-	 * the write response listed: network, sfp, pause or mcast (live), or omci (interrupts the
-	 * internet). The page asks for confirmation before omci; this route
+	 * the write response listed: network, sfp, pause or mcast (live), or omci or oamd (interrupts the
+	 * internet). The page asks for confirmation before omci and oamd; this route
 	 * does not second-guess it, but it never runs one the caller did not
 	 * name, and a save never triggers one by itself.
 	 *
@@ -2365,9 +2458,17 @@ void serve(int conn)
 	 * own and not a flag on omci, so that a confd older than the page
 	 * refuses it (400) instead of running the full apply: an update puts
 	 * the web files in place before the confd that reads them.
+	 *
+	 * oamd is the one action apply.sh has no verb for: the OAM daemon of
+	 * an EPON boot reads its keys only when it starts, and what restarts it
+	 * is the image's own `/etc/init.d/services start oamd` (confd.h,
+	 * SERVICES_PATH). The registration drops and comes back, so the page
+	 * asks first, as before omci. It is refused on a boot that is not an
+	 * EPON boot, where no oamd runs and the command would only clear a
+	 * flag somebody set.
 	 */
 	if (seq(path, "/api/apply") && seq(method, "POST")) {
-		char what[16];   /* "network", "omci", "omci-live", "syslog", "ntp", "igmp", "sfp", "pause" or "mcast" */
+		char what[16];   /* "network", "omci", "omci-live", "syslog", "ntp", "igmp", "sfp", "pause", "mcast" or "oamd" */
 		long code = -1, got;
 		int want_live;
 
@@ -2386,9 +2487,41 @@ void serve(int conn)
 			str_copy(what, "omci", sizeof(what));
 		if (!seq(what, "omci") && !seq(what, "omci-live") && !seq(what, "network") &&
 		    !seq(what, "syslog") && !seq(what, "ntp") && !seq(what, "igmp") &&
-		    !seq(what, "sfp") && !seq(what, "pause") && !seq(what, "mcast")) {
+		    !seq(what, "sfp") && !seq(what, "pause") && !seq(what, "mcast") &&
+		    !seq(what, "oamd")) {
 			respond(conn, "400 Bad Request", "application/json", 0);
-			put_fd(conn, "{\"ok\":false,\"error\":\"what must be network, omci, omci-live, syslog, ntp, igmp, sfp, pause or mcast\"}");
+			put_fd(conn, "{\"ok\":false,\"error\":\"what must be network, omci, omci-live, syslog, ntp, igmp, sfp, pause, mcast or oamd\"}");
+			return;
+		}
+		if (seq(what, "oamd")) {
+			static char *const sv[] = { "services", "start", "oamd", 0 };
+			int ok;
+
+			respond(conn, "200 OK", "application/json", 0);
+			if (!pon_is_epon()) {
+				put_fd(conn, "{\"ok\":false,\"applied\":false,\"error\":\"this is not an "
+					     "EPON boot: no oamd runs, and its keys take effect on the "
+					     "next EPON boot\"}");
+				return;
+			}
+			if (!file_exists(SERVICES_PATH)) {
+				put_fd(conn, "{\"ok\":false,\"applied\":false,"
+					     "\"error\":\"this image has no " SERVICES_PATH "; reboot to apply\"}");
+				return;
+			}
+			got = run_to_buf_ex(SERVICES_PATH, sv, status, sizeof(status), &code,
+					   APPLY_TIMEOUT_MS);
+			ok = got >= 0 && code == 0;
+			put_fd(conn, "{\"ok\":");
+			put_fd(conn, ok ? "true" : "false");
+			put_fd(conn, ",\"applied\":");
+			put_fd(conn, ok ? "true" : "false");
+			if (got == -2)
+				put_fd(conn, ",\"error\":\"services start oamd did not finish in time\"");
+			put_fd(conn, ",\"output\":\"");
+			if (got > 0)
+				put_json_cstr(conn, status);
+			put_fd(conn, "\"}");
 			return;
 		}
 		want_live = seq(what, "omci-live");

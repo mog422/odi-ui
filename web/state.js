@@ -70,6 +70,18 @@ function settingOf(name) {
   return S.SETTINGS[name] || null;
 }
 
+/*
+ * Whether this is an EPON boot (odi-oss docs/EPON.md: PON_MODE 2 with
+ * EPON_MAC_ADDR). oamd then runs in place of omcid and igmpd, so the Status
+ * view shows the EPON link, the OMCI views have nothing to read, and a key
+ * oamd reads is applied by restarting it. confd says it in /api/firmware
+ * (pon), and every status poll that carries the EPON state confirms it
+ * (app.js): confd starts while the boot is still running its PON steps.
+ */
+function eponBoot() {
+  return (S.FW || {}).pon === 'epon';
+}
+
 /* The ONU identity keys, which omcid reports only while its switch is on. */
 const IDENTITY_SWITCH = 'omci-identity.on';
 function identitySwitchOn() {
@@ -240,4 +252,5 @@ function pwGate(fw = S.FW) {
 export {
   S, EDITS, pwGate, provenance, applyOf, dependsUnmet, gatesOthers, dropIgnoredEdits, decodeMask, vlanTag, vlanRisk,
   CLASS_LABEL, CLASS_RANK, CLASS_MEANS, CLASS_CONFIRMS, costBadge, imageAware, settingOf, IDENTITY_SWITCH, identitySwitchOn,
+  eponBoot,
 };

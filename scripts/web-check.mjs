@@ -2285,7 +2285,7 @@ const { withPairs } = await import(join(root, 'web', 'save.js'));
 const { EDITS } = state;
 const walk = (n, f) => { f(n); for (const c of n.children || []) walk(c, f); };
 /* The editable subtabs, each its own host now that Config is grouped. */
-const GROUP_HOSTS = ['line', 'vlan', 'identity', 'expert', 'network', 'services', 'other', 'system'].map((g) => '#set-' + g);
+const GROUP_HOSTS = ['line', 'vlan', 'identity', 'expert', 'network', 'services', 'epon', 'other', 'system'].map((g) => '#set-' + g);
 const hostsOf = (sel) => (sel === '#common' ? GROUP_HOSTS : [sel]).map((h) => doc.querySelector(h));
 const rowsOf = (sel) => {
   const out = [];
@@ -4396,6 +4396,279 @@ ok(githubCalls.length === 0, 'updates: a stick running a non-release image never
      && /get\('\/api\/status', \{ timeout: POLL_READ_MS \}\)/.test(app)
      && (app.match(/get\('\/api\/omci\?cmd=[^']*', \{ timeout: POLL_READ_MS \}\)/g) || []).length === 2,
      'poll: refresh() runs one at a time and every read it waits for has a timeout');
+}
+
+/* --- an EPON boot (odi-oss docs/EPON.md) --------------------------------- */
+/* PON_MODE 2 with EPON_MAC_ADDR boots the stick as an EPON ONU: oamd runs in
+   place of omcid, and /api/status carries `epon` (the kernel's lines) and
+   `oamd` (the daemon's), as src/status.c emits them. */
+{
+  const EP = await import(join(root, 'web', 'epon.js'));
+  const { renderStatus: draw } = await import(join(root, 'web', 'status.js'));
+  const { eponBoot } = await import(join(root, 'web', 'state.js'));
+  const CF = await import(join(root, 'web', 'config.js'));
+  const { followUp: follow } = await import(join(root, 'web', 'save.js'));
+  const wz = await import(join(root, 'web', 'wizard.js'));
+  const held = { FW: S.FW, SETTINGS: S.SETTINGS, VALUES: S.VALUES };
+
+  const kernel = (over = {}) => ({
+    mode: 'epon', switch_init: '1', active: '1', laser: '1', laser_held_off: '0', laser_power_made: '112',
+    laser_power_steps: '19', data_hold: '0', signal: '1', signal_detect: '1', rx_sync: '1', rx_state: '0x110',
+    fec_us: '0', fec_ds: '0', los: '0', cdr_resets: '0', register_requests: '3', registrations: '1',
+    registrations_failed: '0', deregistered: '0', refused: '0', register_last_flags: '0x03',
+    pon_rx_not_taken: '0', oam_rx: '120', oam_tx: '118', llid_valid: '1', llid: '0x0001', llid_flows: '1', ...over });
+  const SETS = ['TK 07/00b8 whole ONU downstream rate limit: kbit/s 1000000 burst 16384 traffic type 0x1f queues 0x00 shapers 1',
+    'KT a7/0002 address learning limit: addresses 8'];
+  const oamd = (over = {}) => ({
+    olt_set: SETS, state: 'up', signal: '1', laser: '1', host_link: '1', registered: '1', llid: '0x0001',
+    oam_complete: '1', olt_oui: '00:0d:b6', ctc_version: 'none', auth: 'none', loopback: '0', register_tries: '3',
+    register_refused: '0', deregistered: '0', los: '0', oam_lost: '0', oam_completions: '1', oam_rx: '120',
+    oam_tx: '118', oam_unanswered: '0', tk_unanswered: '0', kt_unanswered: '0', olt_sets_noted: '2',
+    unknown_organisation: '0', ...over });
+  const diag = (rx, tx) => 'RTK.0> pon get transceiver rx-power\n  Rx Power : ' + rx + ' dBm\n'
+    + 'RTK.0> pon get transceiver tx-power\n  Tx Power : ' + tx + ' dBm\n'
+    + 'RTK.0> gpon get onu-state\nONU state: Initial State(O1) \n\r'
+    + 'RTK.0> gpon get alarm-status\nAlarm LOS, status: occur\nAlarm LOF, status: occur\n';
+  const up = { epon: kernel(), oamd: oamd() };
+
+  /* the facts of one answer */
+  ok(EP.eponFacts({ raw: '' }) === null && EP.eponFacts(null) === null && EP.eponFacts({ epon: 'x' }) === null,
+     'epon: a GPON answer (no epon member) has no EPON facts');
+  const f = EP.eponFacts(up);
+  ok(f.state === 'up' && f.oamd && f.llid === '0x0001' && f.registered === true && f.flows === true
+     && f.signal === true && f.laserSteps === 19 && f.oltOui === '00:0d:b6' && f.ctcVersion === null
+     && f.unanswered === 0 && f.oltSets.length === 2,
+     'epon: the facts of a link that is up are read from the two members');
+  ok(EP.eponFacts({ epon: kernel(), oamd: oamd({ state: 'bogus' }) }).state === null
+     && EP.eponFacts({ epon: kernel(), oamd: oamd({ tk_unanswered: '2', kt_unanswered: '1', oam_unanswered: '4' }) }).unanswered === 7,
+     'epon: a state oamd does not have is no state, and the unanswered requests of every extension add up');
+  ok(EP.eponPhase(EP.eponFacts({ epon: kernel() })) === 'discovery'
+     && EP.eponPhase(EP.eponFacts({ epon: kernel({ llid_valid: '0' }) })) === 'registering'
+     && EP.eponPhase(EP.eponFacts({ epon: kernel({ signal: '0' }) })) === 'no-signal'
+     && EP.eponPhase(EP.eponFacts({ epon: kernel({ active: '0' }) })) === 'inactive',
+     'epon: without oamd the kernel alone still says where the link stands');
+
+  /* the link check, case by case */
+  const run = (k = {}, o = {}, extra = {}) => EP.eponCheck({
+    ...EP.eponFacts({ epon: kernel(k), ...(o === null ? {} : { oamd: oamd(o) }) }),
+    rx: -26.4, stalled: false, traffic: null, idle: 0, ...extra });
+  const stage = (r, key) => r.stages.find((x) => x.key === key);
+  ok(EP.eponCheck(null).finding.text === 'No answer from the stick yet.'
+     && EP.eponCheck(null).stages.every((x) => x.status === 'unknown'), 'epon check: no answer');
+  let r = run({ active: '0' });
+  ok(r.finding.stage === 'light' && r.finding.cls === 'bad' && /did not activate the EPON port/.test(r.finding.text),
+     'epon check: a port the boot did not activate is said first');
+  r = run({ signal: '0', signal_detect: '0', rx_sync: '0' }, { state: 'no-signal' });
+  ok(r.finding.stage === 'light' && /No light on the fibre/.test(r.finding.text) && /-26\.4 dBm as read/.test(stage(r, 'light').evidence),
+     'epon check: no signal detect is no light, with the reading as read');
+  r = run({ signal: '0', signal_detect: '1', rx_sync: '0', cdr_resets: '7' }, { state: 'no-signal' });
+  ok(r.finding.stage === 'light' && /does not carry 1G EPON/.test(r.finding.text) && /7 clock recovery resets/.test(stage(r, 'light').evidence),
+     'epon check: light without sync is a fibre that carries something else');
+  r = run({}, null);
+  ok(r.finding.stage === 'registered' && /oamd.*is not running/.test(r.finding.text) && stage(r, 'light').status === 'ok',
+     'epon check: no status from oamd is oamd not running');
+  r = run({ llid_valid: '0', refused: '2' }, { state: 'refused' });
+  ok(r.finding.cls === 'bad' && /refused the registration/.test(r.finding.text) && /EPON link MAC address/.test(r.finding.text)
+     && /twice|2 times/.test(stage(r, 'registered').evidence), 'epon check: a refusal points at the address of the link');
+  r = run({ llid_valid: '0', registrations: '0' }, { state: 'registering' });
+  ok(r.finding.cls === 'warn' && /Registering with the OLT/.test(r.finding.text) && stage(r, 'registered').status === 'wait',
+     'epon check: registering is waited for at first');
+  r = run({ llid_valid: '0', registrations: '0', register_requests: '40' }, { state: 'registering' }, { stalled: true });
+  ok(r.finding.cls === 'bad' && /does not answer the registration requests/.test(r.finding.text)
+     && /40 requests, 0 registrations/.test(stage(r, 'registered').evidence),
+     'epon check: no answer for a minute points at the address the OLT knows');
+  r = run({ llid_valid: '0', registrations: '6', deregistered: '6' }, { state: 'registering' }, { stalled: true });
+  ok(r.finding.cls === 'bad' && /registers this stick and drops it again, 6 times/.test(r.finding.text)
+     && /laser power setting/.test(r.finding.text),
+     'epon check: registered and dropped again and again is the light budget, and names the laser power');
+  r = run({ oam_rx: '0' }, { state: 'discovery', oam_complete: '0' });
+  ok(r.finding.stage === 'oam' && r.finding.cls === 'warn' && stage(r, 'registered').status === 'ok'
+     && /LLID 0x0001/.test(stage(r, 'registered').evidence) && /no OAM frame from the OLT yet/.test(stage(r, 'oam').evidence),
+     'epon check: OAM discovery under way is waited for');
+  r = run({}, { state: 'discovery' }, { stalled: true });
+  ok(r.finding.cls === 'bad' && /OAM discovery with the OLT does not complete/.test(r.finding.text), 'epon check: and failed once it stalls');
+  /* oamd says registering until the first OAM frame of the OLT: a link the
+     MAC registered (the LLID entry is valid) is past the registration. */
+  r = run({ oam_rx: '0' }, { state: 'registering', oam_complete: '0' }, { stalled: true });
+  ok(r.finding.stage === 'oam' && r.finding.cls === 'bad' && stage(r, 'registered').status === 'ok'
+     && /waiting for the OAM of the OLT, no OAM frame from the OLT yet/.test(stage(r, 'oam').evidence),
+     'epon check: registered by the MAC with no OAM from the OLT fails at the OAM stage, not at the registration');
+  r = run({}, { auth: 'failed', ctc_version: '0x21' });
+  ok(r.finding.stage === 'oam' && r.finding.cls === 'bad' && /LOID authentication/.test(r.finding.text),
+     'epon check: a failed LOID authentication is its own finding');
+  r = run({ llid_flows: '0', data_hold: '1' }, {}, { stalled: true });
+  ok(r.finding.stage === 'traffic' && r.finding.cls === 'bad' && /EPON_DATA_HOLD/.test(r.finding.text),
+     'epon check: data flows held closed name the setting that holds them');
+  r = run({ llid_flows: '0', data_hold: '1' });
+  ok(r.finding.cls === 'warn' && stage(r, 'traffic').status === 'wait', 'epon check: and are waited for first');
+  r = run();
+  ok(r.finding.cls === 'good' && /Measuring traffic/.test(r.finding.text) && /OLT OUI 00:0d:b6/.test(stage(r, 'oam').evidence),
+     'epon check: up, with the OUI the OLT announced as evidence');
+  r = run({}, { tk_unanswered: '2' }, { traffic: { in: 9000, out: 400 } });
+  ok(r.finding.stage === null && r.finding.cls === 'good' && /carrying traffic/.test(r.finding.text)
+     && /2 requests without an answer/.test(stage(r, 'oam').evidence), 'epon check: up and carrying traffic, unanswered requests said');
+  r = run({}, { olt_vlan_mode: 'tag', olt_vlan_default_vid: '100' }, { traffic: { in: 0, out: 0 }, idle: 3 });
+  ok(r.finding.cls === 'warn' && /OLT expects VLAN 100 \(tag mode\)/.test(r.finding.text) && /router has to tag/.test(r.finding.text),
+     'epon check: up and silent names the VLAN the OLT expects, which the router has to tag');
+  r = run({}, {}, { traffic: { in: 0, out: 0 }, idle: 1 });
+  ok(r.finding.cls === 'good' && stage(r, 'traffic').status === 'wait', 'epon check: one silent sample is not a fault');
+
+  /* the tracker between polls */
+  const P = (n) => ({ 2: { ifInOctets: String(n), ifOutOctets: String(n) } });
+  let T = null;
+  let t;
+  const down = EP.eponFacts({ epon: kernel({ llid_valid: '0' }), oamd: oamd({ state: 'registering' }) });
+  for (let i = 0; i < 3; i++) { t = EP.trackEpon(T, { ep: down, rx: -20, ports: P(0) }); T = t.T; }
+  ok(t.f.stalled === false, 'epon track: three polls not up are still a registration under way');
+  t = EP.trackEpon(T, { ep: down, rx: -20, ports: P(0) }); T = t.T;
+  ok(t.f.stalled === true && t.f.rx === -20, 'epon track: the fourth is a stall');
+  t = EP.trackEpon(T, { ep: f, rx: -20, ports: P(100) }); T = t.T;
+  ok(t.f.stalled === false && t.f.traffic.in === 100 && t.f.idle === 0, 'epon track: up again, with the bytes since the last poll');
+  for (let i = 0; i < 3; i++) { t = EP.trackEpon(T, { ep: f, rx: -20, ports: P(100) }); T = t.T; }
+  ok(t.f.idle === 3 && t.f.traffic.in === 0, 'epon track: silent polls are counted');
+  t = EP.trackEpon(T, { ep: f, rx: -20, ports: P(5) });
+  ok(t.f.traffic === null, 'epon track: a counter that went back is no sample');
+  ok(EP.trackEpon(null, { ep: null, ports: P(1) }).f === null, 'epon track: no facts, no check');
+
+  /* the Status tab on an EPON boot. The module on the one line measured read
+     -26.4 dBm with the link up: under the window, and no fault. */
+  const q = (sel) => doc.querySelector(sel);
+  const pon = { ds_superframe: '1000', ds_gem_idle: '5000000000', ds_fec: '1' };
+  draw(diag('-26.40', '3.87'), null, { ...up, ...pon });
+  ok(textOf(q('#linepill')).startsWith('Up') && q('#linepill').className === 'linepill ok',
+     'epon status: the pill reads Up and is green whatever the receive level reads');
+  ok(/Outside the window, as read/.test(textOf(q('#rx'))) && q('#rx').className === 'meter v-warn'
+     && /PX20/.test(textOf(q('#rx'))) && /3 dB less than a power meter/.test(textOf(q('#rx'))),
+     'epon status: a receive level under the EPON window is said, as read, and is not a fault');
+  ok(/Near the edge/.test(textOf(q('#tx'))) && /PX20 launch power/.test(textOf(q('#tx'))),
+     'epon status: the transmit meter has the launch window of an EPON ONU');
+  const steps = elementsOf(q('#ladder'));
+  ok(steps.length === 4 && steps[3].classList.contains('here') && steps[3].textContent === 'Up'
+     && steps.slice(0, 3).every((x) => x.classList.contains('done')), 'epon status: the ladder is the four states of an EPON link');
+  ok(q('#eponblock').hidden === false && /LLID/.test(textOf(q('#epon'))) && /OUI 00:0d:b6/.test(textOf(q('#epon')))
+     && /1 since boot/.test(textOf(q('#epon'))), 'epon status: the EPON link section shows the link');
+  ok(q('#epon-sets-box').hidden === false && /not applied \(2\)/.test(textOf(q('#epon-sets-sum')))
+     && elementsOf(q('#epon-sets')).length === 2 && /address learning limit/.test(textOf(q('#epon-sets'))),
+     'epon status: what the OLT set and this image does not apply is listed');
+  ok(q('#ponblock').hidden === true, 'epon status: the shared PON section, a GPON figure, is not drawn');
+  ok(/Laser power/.test(textOf(q('#env'))) && /raised 19 steps, about \+1\.8 dB/.test(textOf(q('#env')))
+     && !/Alarms/.test(textOf(q('#env'))), 'epon status: the raised laser power is said, the GPON alarms are not');
+  ok(q('#losnote').hidden === true && q('#loss').hidden === true && q('#ranging').hidden === true && q('#lineup').hidden === true,
+     'epon status: the GPON alarms of a MAC that never started raise no loss-of-signal note');
+  ok(/EPON/.test(textOf(q('#overview'))) && /LLID 0x0001/.test(textOf(q('#overview'))) && !/ONU-ID/.test(textOf(q('#overview'))),
+     'epon status: the stick diagram names the EPON MAC and its LLID');
+  draw(diag('-40.00', '3.87'), null, { epon: kernel({ signal: '0', signal_detect: '0', rx_sync: '0', llid_valid: '0' }), oamd: oamd({ state: 'no-signal' }) });
+  ok(textOf(q('#linepill')).startsWith('No signal') && q('#linepill').className === 'linepill bad' && q('#losnote').hidden === false
+     && elementsOf(q('#ladder'))[0].classList.contains('here'), 'epon status: no signal is red, with the loss-of-signal note');
+  draw(diag('-26.40', '3.87'), null, { epon: kernel() });
+  ok(/oamd is not running/.test(textOf(q('#epon'))) && q('#epon-sets-box').hidden === true,
+     'epon status: without the status of oamd the section says it is not running');
+  /* and a GPON boot is drawn as it always was */
+  draw('RTK.0> pon get transceiver rx-power\n  Rx Power : -18.42 dBm\nRTK.0> gpon get onu-state\n  Operation State(O5)\n', null,
+    { laser_power_steps: '3' });
+  ok(q('#eponblock').hidden === true && elementsOf(q('#ladder')).length === 5 && textOf(q('#linepill')).startsWith('O5')
+     && /In window/.test(textOf(q('#rx'))) && /Class B\+/.test(textOf(q('#rx'))) && /GPON/.test(textOf(q('#overview'))),
+     'gpon status: without the epon member the page is the GPON one');
+  ok(/raised 3 steps, about \+0\.3 dB/.test(textOf(q('#env'))) && /Alarms/.test(textOf(q('#env'))),
+     'gpon status: a raised laser power is said on a GPON boot too');
+  draw('RTK.0> gpon get onu-state\n  Operation State(O5)\n', null, { laser_power_steps: '0' });
+  ok(!/Laser power/.test(textOf(q('#env'))), 'gpon status: no laser power row while nothing is raised');
+
+  /* Config: the EPON subtab */
+  S.SETTINGS = Object.fromEntries(SETT.map((x) => [x.name, x]));
+  const rowOf = (n) => SCHEMA.find((x) => x.name === n);
+  ok(CF.GROUPS.epon.every((n) => S.SETTINGS[n] && CF.groupOf(rowOf(n)) === 'epon')
+     && CF.GROUPS.epon[0] === 'PON_MODE' && CF.GROUPS.epon[1] === 'EPON_MAC_ADDR',
+     'epon config: every key of the EPON subtab is one this image reads, the two that turn it on first');
+  ok(SETT.filter((x) => x.action === 'oamd').every((x) => CF.groupOf(rowOf(x.name)) === 'epon')
+     && CF.groupOf(rowOf('PON_LASER_POWER')) === 'line' && CF.groupOf(rowOf('LOID')) === 'line',
+     'epon config: the oamd keys are on it; the laser power and the LOID, of either PON, stay on Line');
+  S.SETTINGS = {};
+  ok(CF.groupOf(rowOf('PON_MODE')) === 'line' && CF.groupOf(rowOf('EPON_ONU_MODEL')) === 'other',
+     'epon config: without a settings table PON_MODE stays on Line and there is no EPON subtab');
+  S.SETTINGS = Object.fromEntries(SETT.map((x) => [x.name, x]));
+  const note = (v, pon) => CF.eponNote(v, pon);
+  ok(/GPON boot, and none of these settings is in use/.test(note({ PON_MODE: '1' }, 'gpon')[0]) && note({ PON_MODE: '1' }, 'gpon')[1] === false,
+     'epon note: a GPON stick is told what EPON takes');
+  ok(/no usable EPON link MAC address/.test(note({ PON_MODE: '2' }, 'gpon')[0])
+     && /no usable EPON link MAC address/.test(note({ PON_MODE: '2', EPON_MAC_ADDR: '01aabbccddee' }, 'gpon')[0]),
+     'epon note: PON type 2 alone, or with an address no link can register with, is a GPON boot');
+  ok(/next boot is an EPON boot/.test(note({ PON_MODE: '2', EPON_MAC_ADDR: '02:aa:bb:cc:dd:ee' }, 'gpon')[0])
+     && note({ PON_MODE: '2', EPON_MAC_ADDR: '02aabbccddee' }, 'gpon')[1] === true,
+     'epon note: both keys stored on a GPON boot announce the EPON boot, as a warning');
+  ok(/This is an EPON boot: oamd answers the OLT/.test(note({ PON_MODE: '2', EPON_MAC_ADDR: '02aabbccddee' }, 'epon')[0])
+     && /next boot is a GPON boot/.test(note({ PON_MODE: '2', EPON_MAC_ADDR: '' }, 'epon')[0]),
+     'epon note: an EPON boot says so, and says when the store no longer asks for one');
+  ok(/has no EPON support/.test(note({ PON_MODE: '2', EPON_MAC_ADDR: '02aabbccddee' }, undefined)[0])
+     && note({ PON_MODE: '2', EPON_MAC_ADDR: '02aabbccddee' }, undefined)[1] === true,
+     'epon note: an image whose kernel reports no EPON state is said to have no EPON support');
+
+  /* Save: the oamd action and the keys of the other PON */
+  S.FW = { ...held.FW, pon: 'epon' };
+  ok(eponBoot(), 'epon boot: /api/firmware pon says so');
+  {
+    const keepFetch = globalThis.fetch;
+    const keepConfirm = globalThis.confirm;
+    const sent = [];
+    let answer = { ok: true, applied: true, output: 'oamd: start requested' };
+    globalThis.fetch = async (path, opts) => {
+      if (String(path) === '/api/apply') { sent.push(String(opts.body)); return { ok: true, status: 200, json: async () => answer }; }
+      return keepFetch(path, opts);
+    };
+    const o1 = new El('div');
+    await follow({ needs: ['oamd'], interrupts: false }, ['EPON_ACCEPT_REBOOT'], o1);
+    const btn = o1.children.find((n) => n.tagName === 'button');
+    ok(sent.length === 0 && btn && /Restart oamd/.test(textOf(btn)) && /Interrupts internet/.test(textOf(btn)),
+       'epon save: an oamd key is not applied by the save, and offers Restart oamd as an interruption');
+    globalThis.confirm = () => false;
+    await btn.onclick();
+    ok(sent.length === 0, 'epon save: the restart asks first, and a no restarts nothing');
+    globalThis.confirm = () => true;
+    await btn.onclick();
+    ok(sent.length === 1 && sent[0] === 'what=oamd' && /oamd restarted with the new settings/.test(textOf(o1))
+       && !o1.children.some((n) => n.tagName === 'button'), 'epon save: confirmed, it runs the oamd action once');
+    answer = { ok: false, applied: false, error: 'this is not an EPON boot: no oamd runs' };
+    const o2 = new El('div');
+    await follow({ needs: ['oamd'], interrupts: false }, ['EPON_TK_NAME'], o2);
+    await o2.children.find((n) => n.tagName === 'button').onclick();
+    ok(/oamd was not restarted: this is not an EPON boot/.test(textOf(o2)), 'epon save: a refused restart is said, with the reason');
+    const o3 = new El('div');
+    await follow({ needs: [], dormant: true }, ['GPON_SN'], o3);
+    ok(/read only on a GPON boot/.test(textOf(o3)) && /this is an EPON boot/.test(textOf(o3)),
+       'epon save: a GPON key saved on an EPON boot is said to wait for a GPON boot');
+    S.FW = { ...held.FW };
+    const o4 = new El('div');
+    await follow({ needs: [], dormant: true }, ['EPON_ACCEPT_REBOOT'], o4);
+    ok(/read only on an EPON boot/.test(textOf(o4)) && /this is a GPON boot/.test(textOf(o4)) && !/Restart oamd/.test(textOf(o4)),
+       'epon save: an oamd key saved on a GPON boot is said to wait for an EPON boot');
+    globalThis.fetch = keepFetch;
+    globalThis.confirm = keepConfirm;
+  }
+
+  /* The setup wizard asks for what a GPON line needs: on an EPON boot the
+     GPON state stays at O1 with light, which would open it. */
+  Object.assign(wz.W, { open: false, autoTried: false, marking: false, phase: 'edit' });
+  S.FW = { ...held.FW, defaultauth: false, switches: { 'confd.setup': false }, pon: 'epon' };
+  await wz.wizardSeen({ state: 'O1', los: false, rx: -18.4 });
+  wz.renderSetupEntry();
+  ok(!wz.isOpen() && !wz.W.autoTried && q('#setup-open').hidden === true,
+     'epon wizard: the GPON setup neither opens nor is offered on an EPON boot');
+  S.FW = { ...held.FW, defaultauth: false, switches: { 'confd.setup': false } };
+  wz.renderSetupEntry();
+  ok(q('#setup-open').hidden === false, 'epon wizard: and is offered again on a GPON boot');
+
+  /* The page holds the PON kind from /api/firmware and corrects it from the
+     status poll; app.js is not loaded here, so its source is held to that. */
+  const app = readFileSync(join(root, 'web', 'app.js'), 'utf8');
+  ok(/notePon\(st\);\s*\n\s*await linkStatus\(st\)/.test(app) && /renderLinkCheck\(eponCheck\(f\)\)/.test(app)
+     && /\$\('#omci-epon'\)\.hidden = !eponBoot\(\)/.test(app),
+     'epon app: the poll settles the PON kind, runs the EPON check, and the OMCI views say omcid does not run');
+  const page = readFileSync(join(root, 'web', 'index.html'), 'utf8');
+  ok(/id="st-config-epon"[^>]*data-sub="epon"[^>]*hidden/.test(page) && /id="set-epon"/.test(page) && /id="epon-note"/.test(page)
+     && /id="eponblock"[^>]*hidden/.test(page) && /id="omci-epon"[^>]*hidden/.test(page),
+     'epon page: the subtab, the link section and the OMCI note are in the page, hidden until they apply');
+
+  Object.assign(S, held);
 }
 
 console.log(failed ? `\n${failed} failed` : '\nweb modules ok');

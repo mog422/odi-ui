@@ -10,7 +10,9 @@
  *                         after the save (omcid rebuilds in place on SIGHUP)
  *   SERVICE RESTART       syslog, ntp, igmp: the daemon restarts straight after the save
  *   INTERRUPTS INTERNET   omci: offered as "Apply now", behind a confirmation
- *                         (omcid re-registers the ONU)
+ *                         (omcid re-registers the ONU); oamd, on an EPON boot:
+ *                         offered as "Restart oamd", behind a confirmation
+ *                         (the EPON registration drops and comes back)
  *   REBOOT                reboot: offered as "Reboot now", behind a confirmation
  *
  * Without the table (a stock-based image) it is the old choice between
@@ -20,7 +22,7 @@
 import { $, el, get, createHelpToggle, ask } from './dom.js';
 import {
   S, EDITS, CLASS_LABEL, CLASS_RANK, costBadge, imageAware, settingOf,
-  IDENTITY_SWITCH, identitySwitchOn, vlanRisk,
+  IDENTITY_SWITCH, identitySwitchOn, vlanRisk, eponBoot,
 } from './state.js';
 import { invalidEdits } from './validate.js';
 import { renderAll, markPending } from './config.js';
@@ -260,6 +262,15 @@ async function followUp(res, written, out) {
     out.append(el('div', 'hint', 'Some of these keys are read only by the stock '
       + 'firmware in the other slot; nothing on this image changes.'));
   }
+  /* A key of the other kind of PON boot: oamd reads its keys on an EPON
+     boot, omcid and igmpd theirs on a GPON one. Stored, nothing to apply. */
+  if (res.dormant) {
+    out.append(el('div', 'hint', eponBoot()
+      ? 'Some of these keys are read only on a GPON boot (by omcid or igmpd), and this is an EPON '
+        + 'boot: they are stored, and there is nothing to apply now.'
+      : 'Some of these keys are read only on an EPON boot (by oamd), and this is a GPON boot: they '
+        + 'are stored, and there is nothing to apply now.'));
+  }
   if (needs.includes('network')) {
     const moves = written.includes('LAN_IP_ADDR') || written.includes('LAN_SUBNET');
     if (!moves || await confirmClass('live', 'The management address changes now, and this '
@@ -298,6 +309,15 @@ async function followUp(res, written, out) {
       await applyOmci(out, false, true);
     }
   }
+  /* An EPON boot: oamd reads its keys only when it starts, so applying is a
+     restart of it, and the registration drops and comes back. */
+  if (needs.includes('oamd')) {
+    out.append(el('div', 'warn', 'Saved. oamd reads these keys when it starts, so they take effect '
+      + 'when it is restarted.'));
+    out.append(applyButton('internet', 'Restart oamd', () => applyOamd(out),
+      'This restarts oamd, the daemon that holds the EPON link: the registration drops, and the '
+      + 'internet with it, until the stick has registered with the OLT again. Continue?'));
+  }
   if (needs.includes('reboot')) {
     out.append(el('div', 'warn', 'Saved. These keys are read only at boot.'));
     out.append(applyButton('reboot', 'Reboot', () => reboot(out)));
@@ -310,16 +330,18 @@ function reportedNow(name) {
   return !(set && /omci-identity\.on/.test(set.reader)) || identitySwitchOn();
 }
 
-/* A button that says its class and asks before REBOOT or INTERRUPTS INTERNET. */
-function applyButton(cls, text, run) {
+/* A button that says its class and asks before REBOOT or INTERRUPTS INTERNET.
+   `why` is the question of an INTERRUPTS INTERNET action that is not the
+   omci apply, with the button named after it. */
+function applyButton(cls, text, run, why) {
   const b = el('button', 'apply cls-' + cls);
   b.type = 'button';
   b.append(document.createTextNode(text + ' '), costBadge(cls));
   b.onclick = async () => {
-    if (cls === 'internet' && !(await confirmClass(cls, 'This takes the fibre service down: the '
+    if (cls === 'internet' && !(await confirmClass(cls, why || 'This takes the fibre service down: the '
         + 'ONU is deactivated, omcid clears its MIB, and the ONU ranges again and '
         + 'waits for the OLT to provision it. About ten seconds, then however long '
-        + 'the OLT takes (typically under a minute). Continue?', 'Apply now'))) return;
+        + 'the OLT takes (typically under a minute). Continue?', why ? text : 'Apply now'))) return;
     if (cls === 'reboot' && !(await confirmClass(cls, rebootWarning(), 'Reboot'))) return;
     b.disabled = true;
     await intoSaveout(async () => { try { await run(); } finally { b.remove(); } });
@@ -412,6 +434,23 @@ async function applyLive(out, what, done) {
     if (res.output) out.append(el('pre', null, String(res.output).trim()));
     out.append(el('div', res.ok ? 'good' : 'bad', res.ok
       ? done : 'Saved, but it was not applied: ' + (res.error || 'see above')));
+  } catch (e) {
+    out.append(el('div', 'bad', String(e.message || e)));
+  }
+}
+
+/* INTERRUPTS INTERNET, on an EPON boot: confd runs the image's
+   `/etc/init.d/services start oamd`, which kills oamd so that init starts it
+   again, and it reads the store then. confd refuses it on a GPON boot. */
+async function applyOamd(out) {
+  out.append(el('div', 'warn', 'Restarting oamd…'));
+  try {
+    const r = await fetch('/api/apply', form({ what: 'oamd' }));
+    const res = await r.json();
+    if (res.output) out.append(el('pre', null, String(res.output).trim()));
+    out.append(el('div', res.ok ? 'good' : 'bad', res.ok
+      ? 'oamd restarted with the new settings. The Status tab shows the link come back up.'
+      : 'Saved, but oamd was not restarted: ' + (res.error || 'see above')));
   } catch (e) {
     out.append(el('div', 'bad', String(e.message || e)));
   }

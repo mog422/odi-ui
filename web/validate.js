@@ -389,6 +389,30 @@ function hostportProblem(raw) {
   return null;
 }
 
+/*
+ * n bytes of hex as numbers, or null: 2n digits run together, or with the
+ * same separator, a colon or a dash, between every two bytes (src/mib.c,
+ * hex_bytes_ok, is the daemon copy). The forms the odi-oss flash takes for
+ * EPON_MAC_ADDR.
+ */
+function hexBytes(raw, n) {
+  const sep = raw[2] === ':' || raw[2] === '-' ? raw[2] : '';
+  if (!sep && raw.length !== 2 * n) return null;
+  const parts = sep ? raw.split(sep) : raw.match(/../g) || [];
+  if (parts.length !== n || !parts.every((p) => /^[0-9a-fA-F]{2}$/.test(p))) return null;
+  return parts.map((p) => parseInt(p, 16));
+}
+
+/* EPON_MAC_ADDR, the address the EPON link registers with (odi-oss
+   pon-mode.sh, pon_mac_usable): six bytes, not a group address, not zero. */
+function eponMacProblem(raw) {
+  const b = hexBytes(raw, 6);
+  if (!b) return 'must be 12 hex digits, run together or with : or - between the bytes';
+  if (b[0] & 1) return 'a group address (the second digit must be even); a link cannot register with it';
+  if (b.every((x) => x === 0)) return 'all zeros is not an address';
+  return null;
+}
+
 /* The three characters flash refuses, and anything that is not printable. */
 const BAD_TEXT = /["<&]/;
 function textProblem(raw, max) {
@@ -399,15 +423,19 @@ function textProblem(raw, max) {
 }
 
 /* Keys whose empty value is their default: no LOID, no PLOAM password (stock
-   keys), no device name (ODI_DEVICE_NAME, odi-only, empty removes it).
+   keys), no device name and no TK product name (ODI_DEVICE_NAME and
+   EPON_TK_NAME, odi-only, empty removes them).
    GPON_SN stays required. src/routes.c (empty_ok_key) keeps the same list. */
-const EMPTY_OK_KEYS = ['LOID', 'LOID_PASSWD', 'LOID_OLD', 'LOID_PASSWD_OLD', 'GPON_PLOAM_PASSWD', 'ODI_DEVICE_NAME'];
+const EMPTY_OK_KEYS = ['LOID', 'LOID_PASSWD', 'LOID_OLD', 'LOID_PASSWD_OLD', 'GPON_PLOAM_PASSWD', 'ODI_DEVICE_NAME',
+  'EPON_TK_NAME'];
 
 function valueProblem(row, raw, ctx = defaultCtx) {
-  /* hostport keys (SYSLOG_SERVER, NTP_SERVER), ascii14 (ONU_HW_VERSION) and
-     fixedme (OMCI_FIXED_ME) are odi-only and empty clears them; fwdop
+  /* hostport keys (SYSLOG_SERVER, NTP_SERVER), ascii14 (ONU_HW_VERSION),
+     fixedme (OMCI_FIXED_ME), eponmac (EPON_MAC_ADDR) and hexbN (the
+     EPON_OAM_* bytes) are odi-only and empty clears them; fwdop
      (RTK_DEVINFO_SPECVER) is a stock key whose empty value is its off state. */
-  if (['hostport', 'ascii14', 'fixedme', 'fwdop', 'routes'].includes(row.type) && raw === '') return null;
+  const hexb = /^hexb([1-9])$/.exec(row.type);
+  if ((['hostport', 'ascii14', 'fixedme', 'fwdop', 'routes', 'eponmac'].includes(row.type) || hexb) && raw === '') return null;
   if (EMPTY_OK_KEYS.includes(row.name) && raw === '') return null;
   if (raw === '' || raw === undefined) {
     return 'cannot be empty \u2014 this key needs a value';
@@ -462,6 +490,15 @@ function valueProblem(row, raw, ctx = defaultCtx) {
     return 'a multicast address (the second digit must be even); the stick cannot use it';
   }
   if (row.type === 'elanmac' && /^0+$/.test(raw)) return 'all zeros is not an address';
+  if (row.type === 'eponmac') {
+    const bad = eponMacProblem(raw);
+    if (bad) return bad;
+  }
+  if (hexb && !hexBytes(raw, Number(hexb[1]))) {
+    const n = Number(hexb[1]);
+    return `must be ${2 * n} hex digits (${n} byte${n === 1 ? '' : 's'})`
+      + (n > 1 ? ', run together or with : or - between the bytes' : '');
+  }
   if (row.type === 'gponsn' && SN_HEX16.test(snBare(raw)) && !snFromHex(raw)) {
     return 'as 16 hex digits, the first eight must be the codes of four printable characters';
   }
@@ -679,6 +716,7 @@ function restoreSizeProblem(size) {
 
 export {
   rangeBad, valueProblem, hostMaskProblem, keyRuleProblem, hostportProblem, hexAscii, snFromHex, snToHex, validateInput, invalidEdits,
+  eponMacProblem,
   passwordProblem, sshKeyProblem, pingProblem, meProblem, entityProblem, uploadSizeProblem, tarProblem,
   restoreSizeProblem, UPLOAD_MAX, RESTORE_MAX,
   routesParse, routesSerialise, routeRowProblems, routesSetProblem, routeGatewayProblem, routesProblem, mgmtSubnets, ROUTES_MAX,

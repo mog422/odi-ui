@@ -62,6 +62,41 @@ static int printable_ok(const char *v, unsigned long max)
 }
 
 /*
+ * n bytes of hex and nothing else: 2n digits run together, or with the same
+ * separator, a colon or a dash, between every two bytes. These are the forms
+ * the odi-oss `flash set` takes for EPON_MAC_ADDR. oamd, which reads the
+ * keys, would also take a comma, a space and a mix of them, which nothing
+ * here needs to write. The bytes go to `out` when it is not NULL.
+ */
+static int hex_bytes_ok(const char *v, unsigned long n, unsigned char *out)
+{
+	unsigned long i = 0, k;
+	char sep = 0;
+
+	for (k = 0; k < n; k++) {
+		int hi, lo;
+
+		if (k == 1 && (v[i] == ':' || v[i] == '-'))
+			sep = v[i];
+		if (k && sep) {
+			if (v[i] != sep)
+				return 0;
+			i++;
+		}
+		hi = hexval(v[i]);
+		if (hi < 0)
+			return 0;
+		lo = hexval(v[i + 1]);
+		if (lo < 0)
+			return 0;
+		if (out)
+			out[k] = (unsigned char)(hi * 16 + lo);
+		i += 2;
+	}
+	return !v[i];
+}
+
+/*
  * One number of RTK_DEVINFO_SPECVER at v + *i, as omcid reads it: decimal of
  * up to maxdig digits, or 0x and 1 to 4 hex digits; at most max. Advances *i
  * past it. 0 when there is none or it is out of range.
@@ -273,6 +308,30 @@ int type_ok(const char *type, const char *v)
 			return z != i;
 		}
 		return want ? (i == want) : 1;
+	}
+	if (seq(type, "eponmac")) {
+		/* EPON_MAC_ADDR, the address the EPON link registers with
+		 * (odi-oss pon-mode.sh, pon_mac_usable): six bytes, unicast
+		 * (the low bit of the first byte clear) and not all zeros.
+		 * `flash set` refuses anything else, and a value that got into
+		 * the file some other way is a GPON boot. Empty clears the key
+		 * (odi-oss flash removes it): a GPON boot again. */
+		unsigned char m[6];
+
+		if (!v[0])
+			return 1;
+		if (!hex_bytes_ok(v, 6, m))
+			return 0;
+		return !(m[0] & 1) && (m[0] | m[1] | m[2] | m[3] | m[4] | m[5]);
+	}
+	if (spre(type, "hexb") && type[4] >= '1' && type[4] <= '9' && !type[5]) {
+		/* hexbN: N bytes of hex, for the odi-only keys oamd reads as
+		 * bytes (EPON_OAM_OUI, EPON_OAM_VENDOR_INFO, EPON_OAM_CONFIG,
+		 * EPON_TK_FW_VER). oamd takes a value of another length as no
+		 * value, without a word. Empty clears the key. */
+		if (!v[0])
+			return 1;
+		return hex_bytes_ok(v, (unsigned long)(type[4] - '0'), 0);
 	}
 	if (seq(type, "gponsn")) {
 		/* The serial number as the kernel gponsn verb takes it: four

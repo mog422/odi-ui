@@ -1380,6 +1380,36 @@ check "GPON_MCAST_DROP needs the mcast action" yes \
 	"$(err "$(post 'GPON_MCAST_DROP=1')" '"needs":["mcast"]')"
 check "GPON_MCAST_DROP outside 0 and 1 is refused" yes \
 	"$(err "$(post 'GPON_MCAST_DROP=2')" 'not one of the values')"
+# The keys of an EPON boot (odi-oss docs/EPON.md). This container has no
+# /proc/odi_epon/status, as an image before EPON has none: not an EPON boot,
+# so no oamd runs and its keys need nothing here (dormant). scripts/epon-test.sh
+# has the EPON boot itself.
+check "an oamd key needs nothing on a boot that is not EPON, and says it waits" yes \
+	"$(err "$(post 'EPON_ACCEPT_REBOOT=1')" '"needs":[],"stock":false,"interrupts":false,"dormant":true')"
+check "a key of this boot is not dormant" yes \
+	"$(err "$(post 'GPON_MCAST_DROP=0')" '"needs":["mcast"],"stock":false,"interrupts":false,"dormant":false')"
+check "EPON_MAC_ADDR is an identity key" yes \
+	"$(err "$(post 'EPON_MAC_ADDR=02aabbccddee')" 'identity key: resend with _confirm=identity')"
+check "EPON_MAC_ADDR needs a reboot, and is stored as typed" yes \
+	"$(err "$(post 'EPON_MAC_ADDR=02:AA:bb:cc:dd:ee&_confirm=identity')" '"value":"02:AA:bb:cc:dd:ee"}],"apply":"reboot","untraced":false,"needs":["reboot"]')"
+check "EPON_MAC_ADDR that is a group address is refused" yes \
+	"$(err "$(post 'EPON_MAC_ADDR=01aabbccddee&_confirm=identity')" 'not valid for its type')"
+check "EPON_MAC_ADDR can be cleared: a GPON boot again" yes \
+	"$(err "$(post 'EPON_MAC_ADDR=&_confirm=identity')" '"name":"EPON_MAC_ADDR","ok":true,"value":""')"
+check "PON_MODE needs the identity confirmation and a reboot" yes \
+	"$(err "$(post 'PON_MODE=2&_confirm=identity')" '"needs":["reboot"]')"
+check "PON_MODE outside 1 and 2 is refused" yes \
+	"$(err "$(post 'PON_MODE=3&_confirm=identity')" 'not one of the values')"
+check "PON_LASER_POWER needs a reboot" yes \
+	"$(err "$(post 'PON_LASER_POWER=19')" '"needs":["reboot"]')"
+check "PON_LASER_POWER above 21 steps is refused" yes \
+	"$(err "$(post 'PON_LASER_POWER=22')" 'outside the range')"
+check "an OAM byte key of the wrong length is refused" yes \
+	"$(err "$(post 'EPON_OAM_CONFIG=140')" 'not valid for its type')"
+check "and can be cleared" yes \
+	"$(err "$(post 'EPON_OAM_CONFIG=')" '"name":"EPON_OAM_CONFIG","ok":true,"value":""')"
+check "EPON_TK_NAME can be cleared" yes \
+	"$(err "$(post 'EPON_TK_NAME=')" '"name":"EPON_TK_NAME","ok":true,"value":""')"
 check "IGMP_PON_DROP needs the igmp action" yes \
 	"$(err "$(post 'IGMP_PON_DROP=1')" '"needs":["igmp"]')"
 check "IGMP_PON_DROP outside 0 and 1 is refused" yes \
@@ -2274,6 +2304,16 @@ check "apply pause runs apply.sh pause" yes \
 	"$(err "$(curl -s -u "$AUTH" -X POST -d 'what=pause' "http://127.0.0.1:$PORT/api/apply")" 'apply.sh: pause')"
 check "apply mcast runs apply.sh mcast" yes \
 	"$(err "$(curl -s -u "$AUTH" -X POST -d 'what=mcast' "http://127.0.0.1:$PORT/api/apply")" 'apply.sh: mcast')"
+# oamd is the one action that is not apply.sh: a restart of the OAM daemon of
+# an EPON boot, refused on any other boot before anything is run.
+check "apply oamd is refused on a boot that is not EPON" yes \
+	"$(err "$(curl -s -u "$AUTH" -X POST -d 'what=oamd' "http://127.0.0.1:$PORT/api/apply")" '"ok":false,"applied":false,"error":"this is not an EPON boot')"
+check "and apply.sh was not run for it" yes \
+	"$(case "$(curl -s -u "$AUTH" -X POST -d 'what=oamd' "http://127.0.0.1:$PORT/api/apply")" in *apply.sh*) echo no ;; *) echo yes ;; esac)"
+check "an image that cannot tell its PON kind reports none" 0 \
+	"$(curl -s -u "$AUTH" "http://127.0.0.1:$PORT/api/firmware" | grep -c '"pon":')"
+check "nor EPON members in the status" 0 \
+	"$(curl -s -u "$AUTH" "http://127.0.0.1:$PORT/api/status" | grep -c '"epon"\|"oamd"')"
 # omci-live, what the page sends after a save of VLAN keys alone: apply.sh
 # omci-live, and exit 3 (an identity change waiting, nothing applied) is
 # deferred, not a plain failure. It is an action of its own, so a confd

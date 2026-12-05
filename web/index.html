@@ -149,6 +149,22 @@
       </div>
     </div>
 
+    <!-- The EPON link, on an EPON boot only (epon.js): what the OLT manages
+         this ONU as, and what it set that this image does not apply. -->
+    <section class="block" id="eponblock" hidden>
+      <h2>EPON link</h2>
+      <dl class="env" id="epon"></dl>
+      <details class="more" id="epon-sets-box" hidden>
+        <summary id="epon-sets-sum"></summary>
+        <ul class="mono" id="epon-sets"></ul>
+        <p class="help">What the OLT set over OAM, each with its last value. It is acknowledged, kept and
+           read back, and nothing on the data path is programmed: the port stays a transparent bridge.</p>
+      </details>
+      <p class="help">EPON support is experimental and has come up on one line only. A report from another
+         line, working or not, helps: <a href="/api/diag" download>download the diagnostics bundle</a>
+         and attach it. <a href="#config/epon">Config &rsaquo; EPON</a> has the settings.</p>
+    </section>
+
     <!-- The whole PON, every ONU on the fibre together, not this stick; shown when the driver has the counters. -->
     <section class="block" id="ponblock" hidden>
       <h2>Shared PON, all ONUs</h2>
@@ -208,6 +224,7 @@
       <button role="tab" id="st-config-identity" aria-controls="c-identity" data-sub="identity">ONU identity</button>
       <button role="tab" id="st-config-network" aria-controls="c-network" data-sub="network">Network</button>
       <button role="tab" id="st-config-services" aria-controls="c-services" data-sub="services">Services</button>
+      <button role="tab" id="st-config-epon" aria-controls="c-epon" data-sub="epon" hidden>EPON</button>
       <button role="tab" id="st-config-other" aria-controls="c-other" data-sub="other" hidden>Other</button>
       <button role="tab" id="st-config-stock" aria-controls="c-stock" data-sub="stock">Stock keys</button>
     </nav>
@@ -322,6 +339,24 @@
       <p class="lede">Where this stick sends its logs, gets its time, and how it treats multicast.</p>
       <div class="settings" id="set-services"></div>
     </div>
+    <!-- Running the stick as an EPON ONU (odi-oss docs/EPON.md). Experimental:
+         it has come up on one line only. -->
+    <div class="sub" id="c-epon" role="tabpanel" aria-labelledby="st-config-epon" data-sub="epon" hidden>
+      <p class="lede">Running the stick as an EPON ONU (1G EPON) instead of a GPON one. Experimental.</p>
+      <p class="callout" id="epon-note"></p>
+      <div class="settings" id="set-epon"></div>
+      <details class="more">
+        <summary>What EPON support does, and what it leaves out</summary>
+        <p>It has come up on one line, with two sticks: a line whose OLT speaks TK and KT OAM. An OLT that
+           speaks CTC OAM, and a line with light to spare, nobody has tried. The stick registers one
+           logical link and answers the OLT&rsquo;s OAM, and the port stays a transparent bridge.</p>
+        <p><strong>Nothing an OLT sets on the data path is applied</strong>: a VLAN mode, rate limits,
+           classification and multicast control are acknowledged, kept and read back. Status lists what
+           the OLT asked for. If it expects the ONU to add a VLAN tag, the router has to send that tag.</p>
+        <p>A reset from the OLT is refused unless the setting above allows it, a firmware image it sends
+           is received and dropped, and IGMP snooping does not run: multicast is flooded.</p>
+      </details>
+    </div>
     <div class="sub" id="c-other" role="tabpanel" aria-labelledby="st-config-other" data-sub="other" hidden>
       <div class="settings" id="set-other"></div>
     </div>
@@ -335,6 +370,10 @@
 
   <!-- ============================================================== OMCI -->
   <section id="p-omci" class="panel" role="tabpanel" aria-labelledby="tab-omci" hidden>
+    <!-- OMCI is how a GPON OLT manages the ONU. On an EPON boot it is OAM, and omcid does not run. -->
+    <p id="omci-epon" class="callout warn" hidden>This is an EPON boot: the OLT manages the stick over OAM,
+       the OMCI daemon does not run, and the views below have nothing to read. The EPON link is on
+       <a href="#status">Status</a>.</p>
     <nav class="subtabs" role="tablist" aria-label="OMCI">
       <button role="tab" id="st-omci-services" aria-controls="o-services" data-sub="services">Services</button>
       <button role="tab" id="st-omci-topology" aria-controls="o-topology" data-sub="topology">Topology</button>
@@ -755,7 +794,7 @@
         <details class="more">
           <summary>What to write with it</summary>
           <p>The bundle cannot tell these. Copy the lines into the report and fill them in:</p>
-          <pre>ISP and line type (GPON, the OLT vendor if known):
+          <pre>ISP and line type (GPON or EPON, the OLT vendor if known):
 Router behind the stick, and how it connects (VLAN, PPPoE or DHCP):
 What was changed, and when:
 What was seen (no sync, drops, slow), and since when:

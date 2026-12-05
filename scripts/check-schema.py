@@ -25,9 +25,10 @@ WRITABLE = {"yes", "never", "identity"}
 # anything else -- so a typo here is a key that cannot be written at all, which
 # is the safe direction but still a bug, and one nothing else would report.
 # Keep the two in step: adding a type means adding it in both places.
-TYPES = {"int", "ipv4", "ipv4host", "netmask", "mac", "elanmac", "hex32", "hexascii", "hex20", "gponsn",
+TYPES = {"int", "ipv4", "ipv4host", "netmask", "mac", "elanmac", "eponmac", "hex32", "hexascii", "hex20", "gponsn",
          "hostport", "ascii14", "fixedme", "fwdop", "routes", "string"}
 STRN = re.compile(r"^str[1-9][0-9]*$")   # strN: printable ASCII, at most N characters
+HEXBN = re.compile(r"^hexb[1-9]$")       # hexbN: N bytes of hex, N one digit
 
 problems = []
 
@@ -62,7 +63,7 @@ sett = load("settings.tsv", 7)
 # settings.tsv, the image's own view. The classes are the four the page
 # labels; the actions are the three apply.sh and the reboot button perform.
 SETT_CLASSES = {"live", "restart", "internet", "reboot"}
-SETT_ACTIONS = {"network", "omci", "syslog", "ntp", "igmp", "sfp", "pause", "mcast", "reboot", "none"}
+SETT_ACTIONS = {"network", "omci", "syslog", "ntp", "igmp", "sfp", "pause", "mcast", "oamd", "reboot", "none"}
 
 names = {r[0] for r in keys}
 if not names:
@@ -79,7 +80,7 @@ for name, store, addr, section, typ, apply_, writable, common in keys:
         note(name, f"address {addr!r} is in display form, not dotted")
     if apply_ not in APPLY_CLASSES:
         note(name, f"apply {apply_!r} is not a known class")
-    if typ not in TYPES and not STRN.match(typ):
+    if typ not in TYPES and not STRN.match(typ) and not HEXBN.match(typ):
         note(name, f"type {typ!r} is not a type the daemon implements")
     if writable not in WRITABLE:
         note(name, f"writable {writable!r} is not a known value")
@@ -162,13 +163,22 @@ for name, apply_, action, pair, reader, note_, unset in sett:
     # The class is what the page promises; the action is what it does. A key
     # labelled live that needs a reboot, or the reverse, is a UI that lies.
     # live/omci is a key omcid rebuilds in place on SIGHUP; live/none one it
-    # reads each time it is used, with nothing to run.
+    # reads each time it is used, with nothing to run. internet/oamd is a key
+    # the OAM daemon of an EPON boot reads when it starts: the restart drops
+    # the registration.
     if (apply_, action) not in {("live", "network"), ("live", "omci"),
                                 ("live", "none"), ("internet", "omci"),
                                 ("reboot", "reboot"), ("restart", "syslog"),
                                 ("restart", "ntp"), ("restart", "igmp"),
-                                ("live", "sfp"), ("live", "pause"), ("live", "mcast")}:
+                                ("live", "sfp"), ("live", "pause"), ("live", "mcast"),
+                                ("internet", "oamd")}:
         note(name, f"class {apply_!r} does not match action {action!r}")
+    # confd takes "oamd reads this key" from the reader column (src/routes.c,
+    # oamd_reads): the word oamd by itself, not in a file name (svc-oamd.sh),
+    # in the first 255 bytes. An oamd key that does not say so there would
+    # never be applied on an EPON boot.
+    if action == "oamd" and not re.search(r"(?<![\w/-])oamd(?![\w.])", reader[:255]):
+        note(name, "has the oamd action but its reader does not name oamd")
     if pair and pair not in sett_names:
         note(name, f"pair {pair!r} is not itself in settings.tsv")
     if pair == name:

@@ -24,8 +24,8 @@
  * answers 413 rather than trimming anything that still does not.
  */
 extern char req[16384];
-extern char schema[40960];
-extern char sett[16384];
+extern char schema[49152];
+extern char sett[20480];
 /*
  * values holds `flash all cs` and `flash all hs` together. 24576 was enough for
  * this stick's own stores (about 6 KB and 3 KB), but a stick that ran a router
@@ -52,11 +52,13 @@ extern char filebuf[65536];
  * The write path's two optional tables live in filebuf. Its other users are
  * the static-file route, the firmware upload and page, and the diag bundle,
  * and none of them runs while handle_write() does, so the tables need no RAM
- * of their own. Their own arrays were 48 KB of BSS. meta.tsv is about 29 KB and
- * consumers.tsv about 15 KB; each keeps its old size limit.
+ * of their own. Their own arrays were 48 KB of BSS. meta.tsv is about 40 KB and
+ * consumers.tsv about 15 KB. meta.tsv is also read into `schema` by its
+ * route, so the two limits are kept the same; together with CONS_CAP this is
+ * the whole of filebuf.
  */
 #define META_BUF  filebuf
-#define META_CAP  32768
+#define META_CAP  49152
 #define CONS_BUF  (filebuf + META_CAP)
 #define CONS_CAP  16384
 
