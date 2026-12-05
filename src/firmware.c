@@ -5,6 +5,7 @@
 #include "confd.h"
 #include "http.h"
 #include "firmware.h"
+#include "status.h"
 #include "buffers.h"
 #include "mib.h"
 #include "uimage.h"
@@ -616,6 +617,16 @@ void emit_firmware_body(int fd)
 	put_fd(fd, ",\"mgmt_vlan\":");
 	put_fd(fd, file_exists(MGMT_VLAN_PARAM) ? "true" : "false");
 	emit_mgmt_vlan_guard(fd);
+	/* Which PON this boot is, where the kernel says (status.c, pon_kind):
+	 * on an EPON boot oamd runs in place of omcid, and the page shows
+	 * the EPON state, offers the restart of oamd and says that the OMCI
+	 * views have nothing to read. Absent on an image that cannot tell. */
+	{
+		int kind = pon_kind();
+
+		if (kind >= 0)
+			put_fd(fd, kind ? ",\"pon\":\"epon\"" : ",\"pon\":\"gpon\"");
+	}
 	emit_dev_files(fd);
 
 	/* Which credential is in force. A built-in default nobody can see is the

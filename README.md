@@ -13,9 +13,10 @@ project for this stick.
 
 - **Status** — the receive and transmit levels on the class B+ window, with
   the margin to each edge; ONU state, alarms, forwarding rates, learned MAC
-  addresses.
+  addresses. On an EPON boot of odi-oss (experimental) the EPON link takes
+  the place of the GPON registration.
 - **Config** — the keys the image reads, on subtabs by what they are for
-  (Line, VLAN, ONU identity, Network, Services), each labelled with what
+  (Line, VLAN, ONU identity, Network, Services, EPON), each labelled with what
   applying a change costs; the stock-only keys, read-only.
 - **OMCI** — what the OLT actually provisioned, in sentences, and the raw MIB
   underneath it.

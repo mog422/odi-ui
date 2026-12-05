@@ -201,11 +201,18 @@ function renderOverview(f) {
     ...(total === null ? [] : [['of ' + mib(total), 'ov-sub']]),
   ], avail === null ? 'none' : avail < 4 * 1048576 ? 'warn' : 'ok', scrollTo('#stickblock'));
 
+  /* The PON MAC of the SoC: GPON with the ONU state and ONU-ID, or, on an
+     EPON boot (f.epon, from epon.js), EPON with the link state and its LLID. */
   const onuId = /^\s*(\d+)/.exec(f.st.onu_id || '');
-  const gpon = part('ov-gpon', 'GPON', [
-    [f.state ? `${f.state} ${STATE_NAMES[f.state] || ''}`.trim() : 'No state'],
-    [onuId ? 'ONU-ID ' + onuId[1] : 'ONU-ID —', 'ov-sub'],
-  ], !f.state ? 'none' : f.state === 'O5' ? 'ok' : 'bad', scrollTo('#ladder'));
+  const gpon = f.epon
+    ? part('ov-gpon', 'EPON', [
+      [f.epon.name],
+      [f.epon.llid ? 'LLID ' + f.epon.llid : 'LLID —', 'ov-sub'],
+    ], f.up ? 'ok' : 'bad', scrollTo('#ladder'))
+    : part('ov-gpon', 'GPON', [
+      [f.state ? `${f.state} ${STATE_NAMES[f.state] || ''}`.trim() : 'No state'],
+      [onuId ? 'ONU-ID ' + onuId[1] : 'ONU-ID —', 'ov-sub'],
+    ], !f.state ? 'none' : f.state === 'O5' ? 'ok' : 'bad', scrollTo('#ladder'));
 
   const r = pickRates(fibreRates(f.st.raw_counters));
   const rateText = (v) => (v === null || v === undefined ? 'measuring' : bytes(v) + '/s');
@@ -234,10 +241,12 @@ function renderOverview(f) {
 
   /* The fibre between the wall and the stick carries what the Switch part
      counts on its fibre side: the two rates sit on the line, down above it
-     and up below, and the line moves while the ONU is in service. The same
+     and up below, and the line moves while the ONU is in service (O5, or an
+     EPON link that is up). The same
      figures are in the Switch part, so the line stays out of the way of a
      screen reader. */
-  const fibreLine = el('div', 'ov-line ov-glass' + (f.state === 'O5' && !f.los ? ' flowing' : ''));
+  const inService = f.up === undefined ? f.state === 'O5' : f.up;
+  const fibreLine = el('div', 'ov-line ov-glass' + (inService && !f.los ? ' flowing' : ''));
   fibreLine.setAttribute('aria-hidden', 'true');
   if (r && r.down !== null && r.up !== null) {
     fibreLine.append(el('span', 'ov-rate down', '\u2193 ' + bytes(r.down) + '/s'),

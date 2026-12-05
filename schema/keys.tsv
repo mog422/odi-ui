@@ -220,3 +220,15 @@ MGMT_VLAN	cs	MGMT_VLAN	lan	vlanid	unknown	yes	no
 MGMT_VLAN_ADDR	cs	MGMT_VLAN_ADDR	lan	cidr4host	unknown	yes	no
 OMCI_MCAST_VID	cs	OMCI_MCAST_VID	vlan	mcastvid	unknown	yes	no
 SVLAN_TPID_8100	cs	SVLAN_TPID_8100	vlan	int	unknown	yes	no
+EPON_MAC_ADDR	cs	EPON_MAC_ADDR	epon	eponmac	unknown	identity	no
+EPON_ACCEPT_REBOOT	cs	EPON_ACCEPT_REBOOT	epon	int	unknown	yes	no
+EPON_DYING_GASP	cs	EPON_DYING_GASP	epon	int	unknown	yes	no
+EPON_DATA_HOLD	cs	EPON_DATA_HOLD	epon	int	unknown	yes	no
+EPON_OAM_OUI	cs	EPON_OAM_OUI	epon	hexb3	unknown	yes	no
+EPON_OAM_VENDOR_INFO	cs	EPON_OAM_VENDOR_INFO	epon	hexb4	unknown	yes	no
+EPON_OAM_CONFIG	cs	EPON_OAM_CONFIG	epon	hexb1	unknown	yes	no
+EPON_TK_FW_VER	cs	EPON_TK_FW_VER	epon	hexb2	unknown	yes	no
+EPON_TK_OUI	cs	EPON_TK_OUI	epon	hexb3	unknown	yes	no
+EPON_TK_PRODUCT	cs	EPON_TK_PRODUCT	epon	hexb4	unknown	yes	no
+EPON_TK_CHIP	cs	EPON_TK_CHIP	epon	hexb8	unknown	yes	no
+EPON_TK_NAME	cs	EPON_TK_NAME	epon	str63	unknown	yes	no

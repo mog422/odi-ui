@@ -16,6 +16,9 @@
  * Escape) and silently by the first status that shows O5. It is left alone
  * while the fibre is down. Only a page unload mid-wizard leaves it unset.
  *
+ * GPON only. On an EPON boot (state.js, eponBoot) the wizard is neither
+ * offered nor opened: the EPON settings are two keys on Config, EPON.
+ *
  * Auto-open, exactly: no marker, light on the fibre, and the ONU not in O5.
  * "Light" is what the page already reads: no LOS or LOF asserted and a receive
  * power at or above the bottom of the Status scale (OPTICS.rx.lo). A stick
@@ -35,7 +38,7 @@
  */
 
 import { $, el } from './dom.js';
-import { S, imageAware, settingOf, vlanRisk, costBadge, pwGate } from './state.js';
+import { S, imageAware, settingOf, vlanRisk, costBadge, pwGate, eponBoot } from './state.js';
 import { valueProblem, sshKeyProblem, snFromHex } from './validate.js';
 import { withPairs, encode, applyOmci } from './save.js';
 import { renderAll } from './config.js';
@@ -219,8 +222,11 @@ async function setMarker() {
 
 /* Called with every status read by app.js. */
 async function wizardSeen(facts) {
-  /* Not while the page is only the password form. */
-  if (!imageAware() || pwGate()) return;
+  /* Not while the page is only the password form. Nor on an EPON boot: the
+     wizard asks for what a GPON line needs (serial number, PLOAM password),
+     and there the GPON state stays at O1 with light on the fibre, which is
+     what opens it. */
+  if (!imageAware() || pwGate() || eponBoot()) return;
   const d = decide(facts);
   if (d === 'mark' && !W.marking) {
     W.marking = true;
@@ -711,7 +717,7 @@ async function pollLive() {
 
 /* The Setup entry in the header: only on an image that says what its keys cost. */
 function renderSetupEntry() {
-  $('#setup-open').hidden = !imageAware();
+  $('#setup-open').hidden = !imageAware() || eponBoot();
 }
 
 function wireWizard() {

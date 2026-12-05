@@ -219,3 +219,15 @@ MGMT_VLAN	unknown
 MGMT_VLAN_ADDR	unknown	
 OMCI_MCAST_VID	unknown	
 SVLAN_TPID_8100	unknown	
+EPON_MAC_ADDR	unknown	
+EPON_ACCEPT_REBOOT	unknown	
+EPON_DYING_GASP	unknown	
+EPON_DATA_HOLD	unknown	
+EPON_OAM_OUI	unknown	
+EPON_OAM_VENDOR_INFO	unknown	
+EPON_OAM_CONFIG	unknown	
+EPON_TK_FW_VER	unknown	
+EPON_TK_OUI	unknown	
+EPON_TK_PRODUCT	unknown	
+EPON_TK_CHIP	unknown	
+EPON_TK_NAME	unknown	
