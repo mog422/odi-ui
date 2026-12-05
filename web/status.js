@@ -9,6 +9,7 @@
 import { $, el, reconcile } from './dom.js';
 import { renderFlow } from './flow.js';
 import { renderOverview } from './overview.js';
+import { EPON_OPTICS, EPON_STATES, eponFacts, eponPhase, eponLadder, renderEpon } from './epon.js';
 
 /* diag echoes each command after its "RTK.0> " prompt, so the reply splits back
  * into per-command sections on that marker. */
@@ -91,6 +92,9 @@ function meter(hostSel, spec, value) {
     if (value < spec.winLo || value > spec.winHi) { verdict = 'bad'; say = 'Out of window'; }
     else if ((spec.upperOnly ? spec.winHi - value : m) < tight(spec)) { verdict = 'warn'; say = 'Near the edge'; }
     else { verdict = 'ok'; say = 'In window'; }
+    /* A window the reading cannot be held to (spec.advisory, the receive
+       window on EPON, epon.js): outside it is said, and is no fault. */
+    if (verdict === 'bad' && spec.advisory) { verdict = 'warn'; say = 'Outside the window, as read'; }
   }
   host.className = 'meter v-' + verdict;
 
@@ -150,11 +154,12 @@ function meter(hostSel, spec, value) {
   if (value !== null) {
     const toLo = value - spec.winLo;
     const toHi = spec.winHi - value;
+    const out = spec.advisory ? 'tight' : 'over';
     if (toLo < 0) {
-      dim(value, spec.winLo, `${(-toLo).toFixed(1)} dB below ${spec.loName}`, 'over');
+      dim(value, spec.winLo, `${(-toLo).toFixed(1)} dB below ${spec.loName}`, out);
       label = `${signed(value, dig)} ${unit}, ${(-toLo).toFixed(1)} dB below the ${spec.loName} edge.`;
     } else if (toHi < 0) {
-      dim(spec.winHi, value, `${(-toHi).toFixed(1)} dB over ${spec.hiName}`, 'over');
+      dim(spec.winHi, value, `${(-toHi).toFixed(1)} dB over ${spec.hiName}`, out);
       label = `${signed(value, dig)} ${unit}, ${(-toHi).toFixed(1)} dB over the ${spec.hiName} edge.`;
     } else {
       dim(spec.winLo, value, `${toLo.toFixed(1)} dB to ${spec.loName}`, toLo < tight(spec) && !spec.upperOnly ? 'tight' : '');
@@ -487,7 +492,9 @@ const ponBand = (v) => (v >= 80 ? 'hi' : v >= 50 ? 'mid' : 'lo');
    measure. */
 function renderPon(st, state) {
   const block = $('#ponblock');
-  const have = !!st && typeof st.ds_superframe === 'string' && typeof st.ds_gem_idle === 'string';
+  /* Idle GEM frames are a GPON matter: on an EPON boot there is no figure,
+     and the driver's counters, still there, must not draw an empty section. */
+  const have = !EPON && !!st && typeof st.ds_superframe === 'string' && typeof st.ds_gem_idle === 'string';
   block.hidden = !have;
   const host = $('#pon');
   host.textContent = '';
@@ -522,24 +529,43 @@ function renderPon(st, state) {
   host.append(bar, lab);
 }
 
+/* Whether the last status drawn was of an EPON boot, for the one-second
+   tick that draws the shared PON section between status polls. */
+let EPON = false;
+
 function renderStatus(raw, chip, st) {
   const s = sections(raw);
   $('#raw').textContent = raw;
+  /* An EPON boot (epon.js): the EPON link stands where the GPON registration
+     does, with the windows of an EPON ONU on the meters. The GPON state, its
+     alarms, the PON-ID and the ranging are of a MAC this boot never
+     activated, and are left out. */
+  const ep = eponFacts(st);
+  EPON = !!ep;
+  const optics = ep ? EPON_OPTICS : OPTICS;
 
   const dbm = (key) => {
     const v = num(s['pon get transceiver ' + key], /:\s*(-?\d+\.\d+)/);
     return v === null ? null : Number(v);
   };
-  const rx = meter('#rx', OPTICS.rx, dbm('rx-power'));
-  const tx = meter('#tx', OPTICS.tx, dbm('tx-power'));
-  pathLoss(st, rx.value);
-  eqd(st);
+  const rx = meter('#rx', optics.rx, dbm('rx-power'));
+  const tx = meter('#tx', optics.tx, dbm('tx-power'));
+  pathLoss(ep ? null : st, rx.value);
+  eqd(ep ? null : st);
 
-  const state = num(s['gpon get onu-state'], /State\((O\d)\)/);
-  ladder(state);
-  lineUp(state, st && st.in_state_s);
+  const state = ep ? null : num(s['gpon get onu-state'], /State\((O\d)\)/);
+  if (ep) {
+    eponLadder(ep);
+    lineUp(null);
+  } else {
+    ladder(state);
+    lineUp(state, st && st.in_state_s);
+  }
+  renderEpon(ep);
+  const phase = ep ? eponPhase(ep) : null;
+  const lineIsUp = ep ? phase === 'up' : state === 'O5';
 
-  const alarms = (s['gpon get alarm-status'] || '').split('\n').filter((l) => /Alarm /.test(l));
+  const alarms = ep ? [] : (s['gpon get alarm-status'] || '').split('\n').filter((l) => /Alarm /.test(l));
   const asserted = alarms.filter((l) => !/clear/i.test(l));
 
   /*
@@ -554,7 +580,7 @@ function renderStatus(raw, chip, st) {
    * it applies is the moment you cannot read it.
    */
   const los = $('#losnote');
-  const lost = asserted.some((l) => /\bLO[SF]\b/i.test(l));
+  const lost = ep ? ep.signal === false : asserted.some((l) => /\bLO[SF]\b/i.test(l));
   los.hidden = !lost;
   los.classList.toggle('bad', lost);
   if (lost) {
@@ -567,13 +593,19 @@ function renderStatus(raw, chip, st) {
   const temp = num(s['pon get transceiver temperature'], /:\s*(-?\d+\.\d+)/);
   const volt = num(s['pon get transceiver voltage'], /:\s*(-?\d+\.\d+)/);
   const bias = num(s['pon get transceiver bias-current'], /:\s*(-?\d+\.\d+)/);
+  /* The steps the boot raised the laser driver's power set-point by
+     (PON_LASER_POWER, GPON and EPON boots): 32 steps double the power, so a
+     step is about 0.094 dB. Shown only while it is raised. */
+  const stepsText = /^\s*(\d+)\s*$/.exec((st && st.laser_power_steps) || '');
+  const steps = ep && ep.laserSteps !== null ? ep.laserSteps : stepsText ? Number(stepsText[1]) : 0;
   const envRows = [
     ...stat('Temperature', temp === null ? '\u2014' : signed(Number(temp), 1) + ' \u00b0C', 'num'),
     ...stat('Supply', volt === null ? '\u2014' : Number(volt).toFixed(2) + ' V', 'num'),
     ...stat('Bias current', bias === null ? '\u2014' : Number(bias).toFixed(1) + ' mA', 'num'),
-    ...stat('Alarms',
+    ...(steps > 0 ? stat('Laser power', `raised ${steps} step${steps === 1 ? '' : 's'}, about +${(steps * 0.094).toFixed(1)} dB`) : []),
+    ...(ep ? [] : stat('Alarms',
       !alarms.length ? '\u2014' : asserted.length ? asserted.length + ' asserted' : 'All clear',
-      asserted.length ? 'bad' : (alarms.length ? 'ok' : '')),
+      asserted.length ? 'bad' : (alarms.length ? 'ok' : ''))),
   ];
   /* The SoC is the stick, not the optics module, so it is not in the
      transceiver rows beside its alarms. */
@@ -601,17 +633,20 @@ function renderStatus(raw, chip, st) {
   /* The header pill: the two facts that say the line is up, on every view. */
   const pill = $('#linepill');
   pill.hidden = false;
-  const ok = state === 'O5' && rx.verdict !== 'bad' && rx.verdict !== 'none';
-  pill.className = 'linepill ' + (ok ? (rx.verdict === 'warn' ? 'warn' : 'ok') : 'bad');
-  reconcile(pill, el('i', 'dot'), el('span', null, state || 'No state'),
+  /* On EPON the link being up is the whole of it: the receive level is not
+     a reading to judge a line by there (epon.js, EPON_OPTICS). */
+  const ok = ep ? lineIsUp : lineIsUp && rx.verdict !== 'bad' && rx.verdict !== 'none';
+  pill.className = 'linepill ' + (ok ? (!ep && rx.verdict === 'warn' ? 'warn' : 'ok') : 'bad');
+  reconcile(pill, el('i', 'dot'), el('span', null, ep ? EPON_STATES[phase] : state || 'No state'),
     ...(rx.value !== null ? [el('span', 'num', signed(rx.value, 1) + ' dBm')] : []));
-  pill.title = ok ? 'Registered, receive level in window' : 'Not healthy: see Status';
+  pill.title = !ok ? 'Not healthy: see Status' : ep ? 'EPON link up' : 'Registered, receive level in window';
 
   renderFlow(s['mib dump counter port all'] || '');
   renderPon(st, state);
 
   renderOverview({
-    rx, tx, state, los: lost, chip,
+    rx, tx, state, los: lost, chip, up: lineIsUp,
+    epon: ep ? { name: EPON_STATES[phase], llid: ep.registered === false ? null : ep.llid } : null,
     temp: temp === null ? null : Number(temp),
     st: { ...(st || {}), raw_counters: s['mib dump counter port all'] || '' },
   });

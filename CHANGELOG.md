@@ -6,6 +6,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+- EPON (experimental, follows the EPON support of odi-oss, its
+  `docs/EPON.md`): with the stock `PON_MODE` at 2 and the new odi-only
+  `EPON_MAC_ADDR` the image boots the stick as an EPON ONU, where `oamd`
+  answers the OLT and `omcid` and `igmpd` do not start. The page showed a
+  GPON ONU that never activates on such a boot, and could not show or set
+  the keys; `make check` failed the ODI_KEYS cross-check on the ten new
+  odi-only keys. Not validated on a stick yet.
+  - Config has a new subtab, *EPON*: `PON_MODE` (now editable, an identity
+    key, read at boot) and `EPON_MAC_ADDR` (the address the link registers
+    with: 12 hex digits, run together or with `:` or `-` between the bytes,
+    not a group address and not all zeros; empty removes it) turn it on
+    together, and a line above the rows says which PON this boot is and
+    which the next one will be as stored. Below them `EPON_DATA_HOLD`,
+    `EPON_DYING_GASP`, `EPON_ACCEPT_REBOOT`, `EPON_OAM_OUI`,
+    `EPON_OAM_VENDOR_INFO`, `EPON_OAM_CONFIG`, `EPON_TK_FW_VER`,
+    `EPON_TK_NAME`, and the stock keys oamd reads, `EPON_SILENT_MODE`,
+    `OUI`, `EPON_ONU_MODEL` and `EPON_EXTONU_MODEL`.
+  - Config > Line: `PON_LASER_POWER` (*Raise the laser power*, 0 to 21
+    steps of about 0.1 dB, read at boot on GPON and EPON boots), for a line
+    with too little light to spare. Status > Transceiver shows the steps
+    while the power is raised.
+  - Status on an EPON boot shows the EPON link where the GPON registration
+    stood: the four states of the link in place of O1 to O5, a link check
+    of its own (light, registered, OAM with the OLT, traffic) whose findings
+    say what to look at, a section *EPON link* with the LLID, the OLT's
+    OUI, FEC, the registrations and what the OLT set that the image keeps
+    without applying, and the windows of an EPON ONU (1000BASE-PX20) on the
+    meters. The receive window is advisory there: on the one line measured
+    the module read 3 dB less than a power meter, so a reading under the
+    window is said and is not a fault. `GET /api/status` carries the two
+    new objects `epon` and `oamd` on such a boot, never the MAC address of
+    the link, and `laser_power_steps` on any boot; `GET /api/firmware`
+    carries `pon` (`epon` or `gpon`); the opt-in fibre status of the
+    sign-in page reads the state of oamd.
+  - A key oamd reads is applied by restarting it, which drops the EPON
+    registration for a moment: a new apply action, `oamd`
+    (`/etc/init.d/services start oamd`), offered as *Restart oamd* behind a
+    confirmation. `POST /api/config` reports it in `needs` on an EPON boot,
+    also for `LOID`, `LOID_PASSWD` and `OLT_SW_DOWNLOAD`, which omcid reads
+    on a GPON boot; `POST /api/apply` accepts `what=oamd` and refuses it on
+    a boot that is not an EPON boot. A key read only on the other kind of
+    boot (an oamd key on a GPON boot, an omcid or igmpd key on an EPON one)
+    needs nothing and the answer says `dormant`, which the page puts in
+    words.
+  - On an EPON boot the OMCI tab says that omcid does not run, and the
+    setup wizard, which asks for what a GPON line needs, is neither opened
+    nor offered.
+  - Two value types for the schema, checked by the page and by confd alike:
+    `eponmac` and `hexbN` (N bytes of hex). `meta.tsv` and `settings.tsv`
+    outgrew their buffers: `schema` and the write path's copy of `meta.tsv`
+    are 48 KB now (40 and 32), `sett` 20 KB (16), 12 KB of BSS more.
+  - `make smoke` gained `make epon-test` (`scripts/epon-test.sh`): confd on
+    an EPON boot, with fixtures of the kernel's EPON status and of the
+    status file of oamd.
+
 - Device name: after a rename, an outage showed "No answer" with the name
   the page had at its first outage, and the recovery left that old name in
   the tab until a reload. The tab title now has one source, so it always

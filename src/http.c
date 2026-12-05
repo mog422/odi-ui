@@ -2090,6 +2090,7 @@ const struct web_asset web_assets[] = {
 	{ "/netaddr.js",    "netaddr.js",  "application/javascript" },
 	{ "/wizard.js",     "wizard.js",   "application/javascript" },
 	{ "/linkcheck.js",  "linkcheck.js", "application/javascript" },
+	{ "/epon.js",       "epon.js",     "application/javascript" },
 	{ "/updates.js",    "updates.js",  "application/javascript" },
 	{ 0, 0, 0 },
 };

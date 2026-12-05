@@ -268,3 +268,63 @@ key	LAN_ROUTES	default%20via%20192.168.1.254%20metric%205	bad	extra words are no
 key	LAN_ROUTES	default%20via%20192.168.1.1	bad	the gateway is the address of the stick itself
 key	LAN_ROUTES	default%20via%20192.168.1.0	bad	the gateway is the network address
 key	LAN_ROUTES	default%20via%20192.168.1.255	bad	the gateway is the broadcast address
+key	EPON_MAC_ADDR	02aabbccddee	ok	eponmac: 12 hex digits, run together or with : or - between the bytes, unicast, not zero
+key	EPON_MAC_ADDR	02:aa:bb:cc:dd:ee	ok	eponmac: 12 hex digits, run together or with : or - between the bytes, unicast, not zero
+key	EPON_MAC_ADDR	02-AA-BB-CC-DD-EE	ok	eponmac: 12 hex digits, run together or with : or - between the bytes, unicast, not zero
+key	EPON_MAC_ADDR		ok	eponmac: empty removes the key, a GPON boot again
+key	EPON_MAC_ADDR	01aabbccddee	bad	eponmac: a group address
+key	EPON_MAC_ADDR	03:aa:bb:cc:dd:ee	bad	eponmac: a group address
+key	EPON_MAC_ADDR	000000000000	bad	eponmac: all zeros
+key	EPON_MAC_ADDR	00:00:00:00:00:00	bad	eponmac: all zeros
+key	EPON_MAC_ADDR	02:aa-bb:cc:dd:ee	bad	eponmac: one separator, not a mix
+key	EPON_MAC_ADDR	02aa:bbcc:ddee	bad	eponmac: a separator between every two bytes or none
+key	EPON_MAC_ADDR	02aabbccdde	bad	eponmac: 11 digits
+key	EPON_MAC_ADDR	02aabbccddeeff	bad	eponmac: 14 digits
+key	EPON_MAC_ADDR	02aabbccddeg	bad	eponmac: not hex
+key	EPON_MAC_ADDR	02,aa,bb,cc,dd,ee	bad	eponmac: flash takes no comma
+key	EPON_MAC_ADDR	02%20aa%20bb%20cc%20dd%20ee	bad	eponmac: flash takes no space
+key	EPON_OAM_OUI	000db6	ok	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_OUI	00:0D:B6	ok	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_OUI	00-0d-b6	ok	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_OUI		ok	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_OUI	000db	bad	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_OUI	000db600	bad	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_OUI	00:0d-b6	bad	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_OUI	00,0d,b6	bad	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_VENDOR_INFO	0a0b0c0d	ok	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_VENDOR_INFO	0a:0b:0c:0d	ok	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_VENDOR_INFO	0a0b0c	bad	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_CONFIG	14	ok	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_CONFIG		ok	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_CONFIG	1	bad	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_CONFIG	0x14	bad	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_CONFIG	14:	bad	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_OAM_CONFIG	1g	bad	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_TK_FW_VER	6716	ok	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_TK_FW_VER	67:16	ok	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_TK_FW_VER	671	bad	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_TK_FW_VER	671600	bad	hexbN: N bytes of hex, run together or with : or - between the bytes, empty clears
+key	EPON_TK_NAME	4GEONU	ok	str63, empty clears
+key	EPON_TK_NAME		ok	str63, empty clears
+key	EPON_TK_NAME	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	ok	str63: 63 characters
+key	EPON_TK_NAME	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	bad	str63: 64 characters
+key	EPON_TK_NAME	a%22b	bad	str63: a quote
+key	PON_LASER_POWER	0	ok	range 0-21
+key	PON_LASER_POWER	19	ok	range 0-21
+key	PON_LASER_POWER	21	ok	range 0-21
+key	PON_LASER_POWER	22	bad	range 0-21
+key	PON_LASER_POWER		bad	range 0-21: 0 is off, the key is not cleared
+key	EPON_ACCEPT_REBOOT	0	ok	options 0|1|2
+key	EPON_ACCEPT_REBOOT	2	ok	options 0|1|2
+key	EPON_ACCEPT_REBOOT	3	bad	options 0|1|2
+key	EPON_DATA_HOLD	1	ok	options 0|1
+key	EPON_DATA_HOLD	2	bad	options 0|1
+key	EPON_DYING_GASP	1	ok	options 0|1
+key	EPON_DYING_GASP	on	bad	options 0|1
+key	EPON_SILENT_MODE	0	ok	options 0|1
+key	EPON_SILENT_MODE	2	bad	options 0|1
+key	PON_MODE	1	ok	options 1|2
+key	PON_MODE	2	ok	options 1|2
+key	PON_MODE	0	bad	options 1|2
+key	PON_MODE	3	bad	options 1|2
+key	OUI	11,11,11	ok	string: the stock form of the CTC OUI
